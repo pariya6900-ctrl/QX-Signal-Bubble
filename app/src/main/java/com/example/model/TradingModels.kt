@@ -29,6 +29,12 @@ enum class SignalDirection {
     WAIT,
 }
 
+enum class AnalysisSource {
+    SCREEN_ANALYSIS,
+    LIVE_DATA,
+    UNAVAILABLE,
+}
+
 data class IndicatorSnapshot(
     val lastClose: Double,
     val ema9: Double,
@@ -55,10 +61,13 @@ data class SignalResult(
     val reasons: List<String>,
     val failedReasons: List<String>,
     val indicators: IndicatorSnapshot? = null,
+    val source: AnalysisSource = if (isLiveData) AnalysisSource.LIVE_DATA else AnalysisSource.UNAVAILABLE,
+    val detectedCandleSequence: String? = null,
+    val chartZoneSummary: String? = null,
 )
 
 sealed interface BubbleScanState {
     data object Idle : BubbleScanState
-    data class Scanning(val stepIndex: Int, val pair: TradingPair) : BubbleScanState
+    data class Scanning(val stepIndex: Int, val pair: TradingPair, val isScreenMode: Boolean = false) : BubbleScanState
     data class Result(val signal: SignalResult) : BubbleScanState
 }

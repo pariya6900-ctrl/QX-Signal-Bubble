@@ -8,6 +8,8 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import com.example.data.BubbleStateHolder
+import com.example.data.ScreenCaptureStore
+import com.example.data.ScreenConsentStatus
 import com.example.model.SignalResult
 import com.example.model.TradingPair
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +27,7 @@ class MainViewModel : ViewModel() {
     val selectedPair: StateFlow<TradingPair> = BubbleStateHolder.selectedPair
     val isServiceRunning: StateFlow<Boolean> = BubbleStateHolder.isServiceRunning
     val lastSignal: StateFlow<SignalResult?> = BubbleStateHolder.lastSignal
+    val screenConsentStatus: StateFlow<ScreenConsentStatus> = ScreenCaptureStore.consentStatus
 
     private val _permissions = MutableStateFlow(PermissionUiState())
     val permissions: StateFlow<PermissionUiState> = _permissions.asStateFlow()

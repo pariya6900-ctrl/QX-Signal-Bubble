@@ -1,11 +1,15 @@
 package com.example
 
+import com.example.domain.ScreenChartAnalyzer
 import com.example.domain.SignalAnalyzer
+import com.example.model.AnalysisSource
 import com.example.model.Candle
 import com.example.model.SignalDirection
 import com.example.model.TradingPair
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -96,5 +100,102 @@ class SignalEngineTest {
         assertTrue(result.isLiveData)
         assertTrue(result.confidencePercent < 55)
         assertTrue(result.failedReasons.isNotEmpty())
+    }
+
+    @Test
+    fun screenChart_blankScreen_returnsNullForLiveDataFallback() {
+        val w = 200
+        val h = 200
+        val darkBg = 0xFF0D1424.toInt()
+        val pixels = IntArray(w * h) { darkBg }
+        val result = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, TradingPair.EUR_JPY)
+        assertNull(result)
+    }
+
+    @Test
+    fun screenChart_risingGreenCandlesMidRange_producesScreenCall() {
+        val w = 260
+        val h = 220
+        val darkBg = 0xFF0D1424.toInt()
+        val green = 0xFF00E676.toInt()
+        val red = 0xFFFF3D57.toInt()
+        val pixels = IntArray(w * h) { darkBg }
+
+        // First draw an earlier higher candle so current rising candles are not at very top (mid-range)
+        drawSyntheticCandle(pixels, w, h, xStart = 12, xEnd = 18, topY = 12, bottomY = 48, color = red)
+
+        // Draw 7 rising green candles climbing from bottom toward mid-upper region
+        val startXs = listOf(35, 62, 89, 116, 143, 170, 197)
+        val centerYs = listOf(180, 165, 148, 130, 112, 95, 78)
+        for (i in startXs.indices) {
+            val cy = centerYs[i]
+            drawSyntheticCandle(
+                pixels = pixels,
+                w = w,
+                h = h,
+                xStart = startXs[i],
+                xEnd = startXs[i] + 7,
+                topY = cy - 16,
+                bottomY = cy + 16,
+                color = green,
+            )
+        }
+
+        val result = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, TradingPair.EUR_JPY)
+        assertNotNull(result)
+        result!!
+        assertEquals(AnalysisSource.SCREEN_ANALYSIS, result.source)
+        assertEquals(SignalDirection.CALL, result.direction)
+        assertTrue(result.confidencePercent in 56..82)
+        assertTrue(result.detectedCandleSequence?.contains("G") == true)
+    }
+
+    @Test
+    fun screenChart_topRejectionRedCandles_producesScreenPut() {
+        val w = 260
+        val h = 220
+        val darkBg = 0xFF0D1424.toInt()
+        val green = 0xFF00E676.toInt()
+        val red = 0xFFFF3D57.toInt()
+        val pixels = IntArray(w * h) { darkBg }
+
+        // Uptrend into top zone followed by consecutive red rejection candles near top
+        val specs = listOf(
+            Triple(20, 170, green),
+            Triple(50, 140, green),
+            Triple(80, 105, green),
+            Triple(110, 70, green),
+            Triple(140, 38, green),
+            Triple(170, 42, red),
+            Triple(200, 52, red),
+        )
+        for ((x, cy, color) in specs) {
+            drawSyntheticCandle(pixels, w, h, x, x + 7, cy - 15, cy + 15, color)
+        }
+
+        val result = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, TradingPair.EUR_USD)
+        assertNotNull(result)
+        result!!
+        assertEquals(AnalysisSource.SCREEN_ANALYSIS, result.source)
+        assertEquals(SignalDirection.PUT, result.direction)
+        assertTrue(result.confidencePercent in 56..82)
+        assertTrue(result.detectedCandleSequence?.endsWith("R R") == true)
+    }
+
+    private fun drawSyntheticCandle(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        xStart: Int,
+        xEnd: Int,
+        topY: Int,
+        bottomY: Int,
+        color: Int,
+    ) {
+        for (y in topY.coerceIn(0, h - 1)..bottomY.coerceIn(0, h - 1)) {
+            for (x in xStart.coerceIn(0, w - 1)..xEnd.coerceIn(0, w - 1)) {
+                pixels[y * w + x] = color
+            }
+        }
     }
 }

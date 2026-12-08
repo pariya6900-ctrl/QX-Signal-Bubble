@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Stop
@@ -58,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.ScreenConsentStatus
+import com.example.model.AnalysisSource
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
 import com.example.model.TradingPair
@@ -84,12 +87,14 @@ fun MainScreen(
     selectedPair: TradingPair,
     isServiceRunning: Boolean,
     permissions: PermissionUiState,
+    screenConsentStatus: ScreenConsentStatus,
     lastSignal: SignalResult?,
     onSelectPair: (TradingPair) -> Unit,
     onStartBubbleClick: () -> Unit,
     onStopBubbleClick: () -> Unit,
     onGrantOverlayPermissionClick: () -> Unit,
     onRequestNotificationPermissionClick: () -> Unit,
+    onRequestScreenCaptureClick: () -> Unit,
 ) {
     Scaffold(
         containerColor = QxNavyDeep,
@@ -131,6 +136,11 @@ fun MainScreen(
                     permissions = permissions,
                     onGrantOverlayPermissionClick = onGrantOverlayPermissionClick,
                     onRequestNotificationPermissionClick = onRequestNotificationPermissionClick,
+                )
+
+                ScreenAnalysisCard(
+                    consentStatus = screenConsentStatus,
+                    onRequestScreenCaptureClick = onRequestScreenCaptureClick,
                 )
 
                 PairSelectorCard(
@@ -594,11 +604,127 @@ private fun HowItWorksCard() {
 }
 
 @Composable
+private fun ScreenAnalysisCard(
+    consentStatus: ScreenConsentStatus,
+    onRequestScreenCaptureClick: () -> Unit,
+) {
+    val statusColor = when (consentStatus) {
+        ScreenConsentStatus.GRANTED -> QxGreen
+        ScreenConsentStatus.NOT_REQUESTED -> QxCyan
+        ScreenConsentStatus.DENIED, ScreenConsentStatus.NEEDS_REFRESH -> QxAmber
+    }
+    val statusLabel = when (consentStatus) {
+        ScreenConsentStatus.GRANTED -> "READY"
+        ScreenConsentStatus.NOT_REQUESTED -> "OPTIONAL"
+        ScreenConsentStatus.DENIED -> "FALLBACK: LIVE DATA"
+        ScreenConsentStatus.NEEDS_REFRESH -> "REFRESH NEEDED"
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("screen_analysis_card"),
+        shape = RoundedCornerShape(18.dp),
+        color = QxNavySurface,
+        border = BorderStroke(1.dp, QxBorderSubtle),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Screenshot,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.screen_analysis_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = QxTextPrimary,
+                    )
+                }
+
+                Surface(
+                    color = statusColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = statusLabel,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.screen_analysis_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = QxTextSecondary,
+            )
+
+            if (consentStatus != ScreenConsentStatus.GRANTED) {
+                OutlinedButton(
+                    onClick = onRequestScreenCaptureClick,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("grant_screen_capture_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, QxCyan.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = QxCyan.copy(alpha = 0.08f),
+                        contentColor = QxCyan,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Screenshot,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (consentStatus == ScreenConsentStatus.NEEDS_REFRESH) {
+                            stringResource(R.string.screen_analysis_refresh)
+                        } else {
+                            stringResource(R.string.screen_analysis_grant)
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LastSignalSummaryCard(signal: SignalResult) {
     val accent = when (signal.direction) {
         SignalDirection.CALL -> QxGreen
         SignalDirection.PUT -> QxRed
         SignalDirection.WAIT -> QxAmber
+    }
+    val sourceLabel = when (signal.source) {
+        AnalysisSource.SCREEN_ANALYSIS -> "SCREEN ANALYSIS"
+        AnalysisSource.LIVE_DATA -> "LIVE DATA"
+        AnalysisSource.UNAVAILABLE -> "NO LIVE DATA"
+    }
+    val sourceColor = when (signal.source) {
+        AnalysisSource.SCREEN_ANALYSIS -> QxCyan
+        AnalysisSource.LIVE_DATA -> QxGreen
+        AnalysisSource.UNAVAILABLE -> QxRed
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -623,11 +749,11 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                     color = QxTextSecondary,
                 )
                 Text(
-                    text = if (signal.isLiveData) "LIVE DATA" else "NO LIVE DATA",
+                    text = sourceLabel,
                     fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,
-                    color = if (signal.isLiveData) QxGreen else QxRed,
+                    color = sourceColor,
                 )
             }
 
@@ -656,11 +782,24 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                     )
                 }
                 Text(
-                    text = if (signal.isLiveData) "${signal.confidencePercent}%" else "--%",
+                    text = if (signal.source != AnalysisSource.UNAVAILABLE) {
+                        "${signal.confidencePercent}%"
+                    } else {
+                        "--%"
+                    },
                     fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     color = accent,
+                )
+            }
+
+            signal.detectedCandleSequence?.let { seq ->
+                Text(
+                    text = "Candles: $seq",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = QxCyan,
                 )
             }
 
@@ -697,7 +836,7 @@ private fun DisclaimerCard() {
                     .padding(top = 2.dp)
                     .size(18.dp),
             )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
                     text = stringResource(R.string.disclaimer_bn),
                     style = MaterialTheme.typography.bodyMedium,
@@ -705,6 +844,17 @@ private fun DisclaimerCard() {
                 )
                 Text(
                     text = stringResource(R.string.disclaimer_en),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = QxTextSecondary,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(R.string.screen_disclaimer_bn),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = QxTextPrimary,
+                )
+                Text(
+                    text = stringResource(R.string.screen_disclaimer_en),
                     style = MaterialTheme.typography.bodyMedium,
                     color = QxTextSecondary,
                 )

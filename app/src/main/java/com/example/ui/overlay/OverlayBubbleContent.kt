@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.AnalysisSource
 import com.example.model.BubbleScanState
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
@@ -407,6 +408,7 @@ private fun ExpandedSignalCard(
                             OverlayScanningView(
                                 pair = state.pair,
                                 stepIndex = state.stepIndex,
+                                isScreenMode = state.isScreenMode,
                             )
                         }
                         is BubbleScanState.Result -> {
@@ -490,7 +492,7 @@ private fun OverlayIdleView(
                         color = QxTextSecondary,
                     )
                     Text(
-                        text = if (previousSignal.isLiveData) {
+                        text = if (previousSignal.source != AnalysisSource.UNAVAILABLE) {
                             "${previousSignal.direction.name} ${previousSignal.confidencePercent}%"
                         } else {
                             "WAIT"
@@ -555,6 +557,7 @@ private fun OverlayIdleView(
 private fun OverlayScanningView(
     pair: TradingPair,
     stepIndex: Int,
+    isScreenMode: Boolean,
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "radar_scan")
     val sweepAngle by infiniteTransition.animateFloat(
@@ -576,10 +579,13 @@ private fun OverlayScanningView(
         label = "bar_progress",
     )
 
-    val stepLabel = when (stepIndex) {
-        0 -> "Fetching live 1m candles (${pair.yahooSymbol})..."
-        1 -> "Computing EMA 9/20/50 & RSI(14)..."
-        else -> "Evaluating S/R room & confidence gate..."
+    val stepLabel = when {
+        isScreenMode && stepIndex == 0 -> "Detecting green/red chart candles..."
+        isScreenMode && stepIndex == 1 -> "Clustering candle columns & trend..."
+        isScreenMode -> "Evaluating zone & screen signal..."
+        stepIndex == 0 -> "Checking screen chart & live feed..."
+        stepIndex == 1 -> "Fetching live 1m candles (${pair.yahooSymbol})..."
+        else -> "Computing EMA 9/20/50, RSI(14) & S/R..."
     }
 
     Column(
@@ -679,19 +685,27 @@ private fun OverlayResultView(
             .testTag("overlay_result_view"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Live data badge + last closed candle price/time
+        // Source badge + last candle / chart zone summary
+        val badgeColor = when (signal.source) {
+            AnalysisSource.SCREEN_ANALYSIS -> QxCyan
+            AnalysisSource.LIVE_DATA -> QxGreen
+            AnalysisSource.UNAVAILABLE -> QxRed
+        }
+        val badgeText = when (signal.source) {
+            AnalysisSource.SCREEN_ANALYSIS -> "SCREEN ANALYSIS"
+            AnalysisSource.LIVE_DATA -> "LIVE DATA"
+            AnalysisSource.UNAVAILABLE -> "NO LIVE DATA"
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
-                color = if (signal.isLiveData) QxGreen.copy(alpha = 0.14f) else QxRed.copy(alpha = 0.14f),
+                color = badgeColor.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (signal.isLiveData) QxGreen.copy(alpha = 0.5f) else QxRed.copy(alpha = 0.5f),
-                ),
+                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.55f)),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -702,14 +716,15 @@ private fun OverlayResultView(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(if (signal.isLiveData) QxGreen else QxRed),
+                            .background(badgeColor),
                     )
                     Text(
-                        text = if (signal.isLiveData) "LIVE DATA" else "NO LIVE DATA",
+                        text = badgeText,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 9.sp,
-                        color = if (signal.isLiveData) QxGreen else QxRed,
+                        color = badgeColor,
+                        modifier = Modifier.testTag("signal_source_badge"),
                     )
                 }
             }
@@ -717,6 +732,13 @@ private fun OverlayResultView(
             if (signal.lastCandleTimeSec != null && signal.lastCandlePrice != null) {
                 Text(
                     text = "${formatTimeHm(signal.lastCandleTimeSec * 1000L)} • ${signal.pair.formatPrice(signal.lastCandlePrice)}",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    color = QxTextSecondary,
+                )
+            } else if (signal.source == AnalysisSource.SCREEN_ANALYSIS) {
+                Text(
+                    text = "ON-DEVICE CHART",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 10.sp,
                     color = QxTextSecondary,
@@ -780,7 +802,11 @@ private fun OverlayResultView(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = if (signal.isLiveData) "${signal.confidencePercent}%" else "--%",
+                        text = if (signal.source != AnalysisSource.UNAVAILABLE) {
+                            "${signal.confidencePercent}%"
+                        } else {
+                            "--%"
+                        },
                         fontFamily = JetBrainsMonoFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 22.sp,
@@ -834,6 +860,37 @@ private fun OverlayResultView(
                         valueColor = QxTextPrimary,
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
+        }
+
+        // Screen chart detected candle sequence & zone summary
+        signal.detectedCandleSequence?.let { seq ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = QxNavyCard,
+                border = BorderStroke(1.dp, QxBorderSubtle),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "CANDLES: $seq",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = QxCyan,
+                    )
+                    signal.chartZoneSummary?.let { zone ->
+                        Text(
+                            text = zone,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            color = QxTextSecondary,
+                        )
+                    }
                 }
             }
         }

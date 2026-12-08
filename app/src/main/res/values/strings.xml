@@ -14,6 +14,12 @@
     <string name="pair_selector_title">Trading Pair</string>
     <string name="disclaimer_bn">শুধুমাত্র ডেমো প্র্যাকটিসের জন্য — জয়ের কোনো গ্যারান্টি নেই।</string>
     <string name="disclaimer_en">For demo practice only — no win is guaranteed.</string>
+    <string name="screen_analysis_title">Screen Chart Analysis</string>
+    <string name="screen_analysis_desc">Captures a single chart frame when PREDICT is tapped and falls back to live data if denied or unclear.</string>
+    <string name="screen_analysis_grant">Grant Screen Capture</string>
+    <string name="screen_analysis_refresh">Refresh Screen Capture</string>
+    <string name="screen_disclaimer_bn">স্ক্রিন অ্যানালাইসিস দৃশ্যমান চার্টের রঙ পড়ে এবং ভুল পড়তে পারে — শুধুমাত্র ডেমো প্র্যাকটিসের জন্য, কোনো গ্যারান্টি নেই।</string>
+    <string name="screen_disclaimer_en">Screen analysis reads visible chart colors and can misread — for demo practice only, no guarantee.</string>
     <string name="notification_channel_name">Floating Signal Bubble</string>
     <string name="notification_title">QX Signal Bubble Active</string>
     <string name="notification_text">Tap the floating bubble over your trading app to scan 1m candles.</string>

@@ -1,9 +1,11 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -17,11 +19,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ScreenCaptureStore
 import com.example.service.FloatingBubbleService
 import com.example.ui.main.MainScreen
 import com.example.ui.main.MainViewModel
@@ -44,15 +50,54 @@ class MainActivity : ComponentActivity() {
             val selectedPair by viewModel.selectedPair.collectAsStateWithLifecycle()
             val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
             val permissions by viewModel.permissions.collectAsStateWithLifecycle()
+            val screenConsentStatus by viewModel.screenConsentStatus.collectAsStateWithLifecycle()
             val lastSignal by viewModel.lastSignal.collectAsStateWithLifecycle()
+
+            var startServiceAfterProjection by remember { mutableStateOf(false) }
+
+            val mediaProjectionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                val data = result.data
+                if (result.resultCode == Activity.RESULT_OK && data != null) {
+                    ScreenCaptureStore.setConsentGranted(result.resultCode, data)
+                } else {
+                    ScreenCaptureStore.setConsentDenied()
+                }
+                val shouldStart = startServiceAfterProjection
+                startServiceAfterProjection = false
+                if (shouldStart && Settings.canDrawOverlays(context)) {
+                    FloatingBubbleService.start(context)
+                }
+            }
+
+            fun requestMediaProjectionConsent(startBubbleAfter: Boolean) {
+                val manager = context.getSystemService(MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                if (manager == null) {
+                    ScreenCaptureStore.setConsentDenied()
+                    if (startBubbleAfter && Settings.canDrawOverlays(context)) {
+                        FloatingBubbleService.start(context)
+                    }
+                    return
+                }
+                startServiceAfterProjection = startBubbleAfter
+                mediaProjectionLauncher.launch(manager.createScreenCaptureIntent())
+            }
+
+            fun startBubbleOrPromptProjection() {
+                if (!Settings.canDrawOverlays(context)) return
+                if (!ScreenCaptureStore.hasValidToken() && !ScreenCaptureStore.hasPromptedOnceInSession) {
+                    requestMediaProjectionConsent(startBubbleAfter = true)
+                } else {
+                    FloatingBubbleService.start(context)
+                }
+            }
 
             val notificationLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
             ) {
                 viewModel.refreshPermissions(context)
-                if (Settings.canDrawOverlays(context)) {
-                    FloatingBubbleService.start(context)
-                }
+                startBubbleOrPromptProjection()
             }
 
             val notificationOnlyLauncher = rememberLauncherForActivityResult(
@@ -79,6 +124,7 @@ class MainActivity : ComponentActivity() {
                     selectedPair = selectedPair,
                     isServiceRunning = isServiceRunning,
                     permissions = permissions,
+                    screenConsentStatus = screenConsentStatus,
                     lastSignal = lastSignal,
                     onSelectPair = { pair -> viewModel.selectPair(pair) },
                     onStartBubbleClick = {
@@ -93,7 +139,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
-                            FloatingBubbleService.start(context)
+                            startBubbleOrPromptProjection()
                         }
                     },
                     onStopBubbleClick = {
@@ -106,6 +152,9 @@ class MainActivity : ComponentActivity() {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notificationOnlyLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
+                    },
+                    onRequestScreenCaptureClick = {
+                        requestMediaProjectionConsent(startBubbleAfter = false)
                     },
                 )
             }

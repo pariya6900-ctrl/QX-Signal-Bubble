@@ -10,12 +10,21 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -38,14 +47,22 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.R
 import com.example.data.BubbleStateHolder
+import com.example.data.ScreenCaptureStore
 import com.example.ui.overlay.OverlayBubbleRoot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 import kotlin.math.hypot
+import kotlin.math.min
 
 class FloatingBubbleService : Service() {
 
@@ -79,16 +96,7 @@ class FloatingBubbleService : Service() {
         }
 
         createNotificationChannel()
-        val notification = buildForegroundNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        startServiceForeground(includeMediaProjection = false)
 
         if (overlayContainer == null) {
             setupOverlayWindow()
@@ -109,6 +117,21 @@ class FloatingBubbleService : Service() {
         serviceScope.cancel()
         BubbleStateHolder.setServiceRunning(false)
         super.onDestroy()
+    }
+
+    private fun startServiceForeground(includeMediaProjection: Boolean) {
+        val notification = buildForegroundNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fgsType = if (includeMediaProjection) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            startForeground(NOTIFICATION_ID, notification, fgsType)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
     private fun stopBubbleService() {
@@ -207,7 +230,12 @@ class FloatingBubbleService : Service() {
                     onMinimize = { BubbleStateHolder.setExpanded(false) },
                     onCloseService = { stopBubbleService() },
                     onSelectPair = { pair -> BubbleStateHolder.selectPair(pair) },
-                    onPredict = { BubbleStateHolder.triggerPredict(serviceScope) },
+                    onPredict = {
+                        BubbleStateHolder.triggerPredict(
+                            scope = serviceScope,
+                            captureScreenBitmap = { captureSingleScreenFrame() },
+                        )
+                    },
                 )
             }
         }
@@ -228,6 +256,204 @@ class FloatingBubbleService : Service() {
                 updateExpandedWindowMode(expanded)
             }
         }
+    }
+
+    /**
+     * Hides the floating overlay so it never obscures the chart, captures a single screen frame
+     * via MediaProjection, stops the projection immediately, and restores the overlay.
+     */
+    private suspend fun captureSingleScreenFrame(): Bitmap? {
+        val token = ScreenCaptureStore.peekToken() ?: return null
+        val projectionManager =
+            getSystemService(MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: return null
+
+        return withContext(Dispatchers.Main.immediate) {
+            setOverlayHiddenForCapture(true)
+            // Allow compositor to render a clean frame without the floating card
+            delay(180L)
+
+            var projection: MediaProjection? = null
+            var virtualDisplay: VirtualDisplay? = null
+            var imageReader: ImageReader? = null
+            var projectionCallback: MediaProjection.Callback? = null
+            val captureThread = HandlerThread("qx_screen_capture").apply { start() }
+            val captureHandler = Handler(captureThread.looper)
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    try {
+                        startServiceForeground(includeMediaProjection = true)
+                    } catch (_: SecurityException) {
+                        ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+                        return@withContext null
+                    }
+                }
+
+                projection = try {
+                    projectionManager.getMediaProjection(token.resultCode, token.data)
+                } catch (_: SecurityException) {
+                    ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+                    null
+                } catch (_: IllegalStateException) {
+                    ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+                    null
+                }
+
+                if (projection == null) {
+                    return@withContext null
+                }
+
+                val (capWidth, capHeight, densityDpi) = getCaptureDimensions()
+                imageReader = ImageReader.newInstance(
+                    capWidth,
+                    capHeight,
+                    PixelFormat.RGBA_8888,
+                    2,
+                )
+
+                val callback = object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        // Projection stopped
+                    }
+                }
+                projectionCallback = callback
+                projection.registerCallback(callback, captureHandler)
+
+                virtualDisplay = projection.createVirtualDisplay(
+                    "QXChartCapture",
+                    capWidth,
+                    capHeight,
+                    densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    imageReader.surface,
+                    null,
+                    captureHandler,
+                )
+
+                withTimeoutOrNull(2200L) {
+                    awaitSingleBitmap(imageReader, captureHandler, capWidth, capHeight)
+                }
+            } catch (_: Exception) {
+                null
+            } finally {
+                try {
+                    virtualDisplay?.release()
+                } catch (_: Exception) {
+                }
+                try {
+                    imageReader?.setOnImageAvailableListener(null, null)
+                    imageReader?.close()
+                } catch (_: Exception) {
+                }
+                try {
+                    projectionCallback?.let { projection?.unregisterCallback(it) }
+                    projection?.stop()
+                } catch (_: Exception) {
+                }
+                captureThread.quitSafely()
+                ScreenCaptureStore.onProjectionConsumed()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    try {
+                        startServiceForeground(includeMediaProjection = false)
+                    } catch (_: Exception) {
+                    }
+                }
+                setOverlayHiddenForCapture(false)
+            }
+        }
+    }
+
+    private suspend fun awaitSingleBitmap(
+        imageReader: ImageReader,
+        handler: Handler,
+        targetWidth: Int,
+        targetHeight: Int,
+    ): Bitmap? = suspendCancellableCoroutine { cont ->
+        val handled = AtomicBoolean(false)
+        imageReader.setOnImageAvailableListener({ reader ->
+            if (handled.get()) return@setOnImageAvailableListener
+            val image = try {
+                reader.acquireLatestImage()
+            } catch (_: Exception) {
+                null
+            } ?: return@setOnImageAvailableListener
+
+            try {
+                if (!handled.compareAndSet(false, true)) {
+                    image.close()
+                    return@setOnImageAvailableListener
+                }
+                val planes = image.planes
+                if (planes.isEmpty()) {
+                    image.close()
+                    if (cont.isActive) cont.resume(null)
+                    return@setOnImageAvailableListener
+                }
+                val plane = planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * targetWidth
+                val paddedWidth = targetWidth + (rowPadding / pixelStride).coerceAtLeast(0)
+
+                val rawBitmap = Bitmap.createBitmap(
+                    paddedWidth,
+                    targetHeight,
+                    Bitmap.Config.ARGB_8888,
+                )
+                rawBitmap.copyPixelsFromBuffer(buffer)
+                image.close()
+
+                val finalBitmap = if (paddedWidth != targetWidth) {
+                    val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, targetWidth, targetHeight)
+                    rawBitmap.recycle()
+                    cropped
+                } else {
+                    rawBitmap
+                }
+                if (cont.isActive) cont.resume(finalBitmap)
+            } catch (_: Exception) {
+                try {
+                    image.close()
+                } catch (_: Exception) {
+                }
+                if (cont.isActive) cont.resume(null)
+            }
+        }, handler)
+
+        cont.invokeOnCancellation {
+            handled.set(true)
+            try {
+                imageReader.setOnImageAvailableListener(null, null)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun getCaptureDimensions(): Triple<Int, Int, Int> {
+        val metrics = resources.displayMetrics
+        val rawW = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.bounds.width()
+        } else {
+            metrics.widthPixels
+        }.coerceAtLeast(360)
+        val rawH = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.bounds.height()
+        } else {
+            metrics.heightPixels
+        }.coerceAtLeast(640)
+
+        val capW = min(rawW, 720)
+        val capH = ((rawH.toLong() * capW.toLong()) / rawW.toLong()).toInt().coerceAtLeast(320)
+        return Triple(capW, capH, metrics.densityDpi)
+    }
+
+    private fun setOverlayHiddenForCapture(hidden: Boolean) {
+        val container = overlayContainer ?: return
+        val lp = layoutParams ?: return
+        container.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        lp.alpha = if (hidden) 0f else 1f
+        updateLayoutSafely()
     }
 
     private fun updateExpandedWindowMode(expanded: Boolean) {
@@ -458,7 +684,6 @@ private class OverlayTouchContainer(
                 startParamY = pos.second
                 isDragging = false
 
-                // Collapsed: whole bubble is draggable; Expanded: top header left/center area (away from minimize/close)
                 trackingDragCandidate = if (!expanded) {
                     true
                 } else {
