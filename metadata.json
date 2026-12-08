@@ -1,0 +1,6 @@
+{
+  "name": "QX Signal Bubble",
+  "description": "Floating 1-minute forex market signal bubble overlay with live Yahoo Finance candle analysis for demo practice.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

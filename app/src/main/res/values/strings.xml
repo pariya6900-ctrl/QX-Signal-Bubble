@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">QX Signal Bubble</string>
+    <string name="app_subtitle">1-Minute Live Market Scanner</string>
+    <string name="overlay_permission_title">Display Over Other Apps</string>
+    <string name="overlay_permission_granted">Permission Granted</string>
+    <string name="overlay_permission_missing">Permission Required</string>
+    <string name="overlay_permission_desc">Required so the signal bubble stays visible on top of Quotex or other apps.</string>
+    <string name="overlay_permission_action">Grant Permission</string>
+    <string name="notification_permission_missing">Allow notifications so the foreground service stays visible while running.</string>
+    <string name="start_floating_bubble">Start Floating Bubble</string>
+    <string name="stop_floating_bubble">Stop Floating Bubble</string>
+    <string name="bubble_running_status">Floating Bubble Active</string>
+    <string name="bubble_stopped_status">Floating Bubble Stopped</string>
+    <string name="pair_selector_title">Trading Pair</string>
+    <string name="disclaimer_bn">শুধুমাত্র ডেমো প্র্যাকটিসের জন্য — জয়ের কোনো গ্যারান্টি নেই।</string>
+    <string name="disclaimer_en">For demo practice only — no win is guaranteed.</string>
+    <string name="notification_channel_name">Floating Signal Bubble</string>
+    <string name="notification_title">QX Signal Bubble Active</string>
+    <string name="notification_text">Tap the floating bubble over your trading app to scan 1m candles.</string>
+    <string name="notification_stop_action">Stop Bubble</string>
+</resources>
