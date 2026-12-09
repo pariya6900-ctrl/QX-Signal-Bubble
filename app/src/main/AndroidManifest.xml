@@ -31,6 +31,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ScreenCaptureConsentActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.QXSignalBubble.Transparent" />
+
         <service
             android:name=".service.FloatingBubbleService"
             android:enabled="true"
@@ -38,7 +46,7 @@
             android:foregroundServiceType="specialUse|mediaProjection">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-initiated floating signal bubble overlay displayed over other apps for 1-minute demo candle analysis." />
+                android:value="User-initiated floating signal bubble overlay displayed over other apps for 1-minute demo chart analysis." />
         </service>
     </application>
 

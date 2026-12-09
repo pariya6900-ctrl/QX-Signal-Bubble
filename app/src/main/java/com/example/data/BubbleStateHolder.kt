@@ -1,11 +1,12 @@
 package com.example.data
 
 import android.graphics.Bitmap
+import com.example.domain.PairOcrDetector
 import com.example.domain.ScreenChartAnalyzer
+import com.example.domain.ScreenChartOutcome
 import com.example.domain.SignalAnalyzer
 import com.example.model.BubbleScanState
 import com.example.model.SignalResult
-import com.example.model.TradingPair
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,12 +17,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+sealed interface ScreenCaptureOutcome {
+    data class Captured(val bitmap: Bitmap) : ScreenCaptureOutcome
+    data class Failed(val reason: String) : ScreenCaptureOutcome
+}
+
 object BubbleStateHolder {
     private val client = YahooFinanceClient()
     private var activeScanJob: Job? = null
-
-    private val _selectedPair = MutableStateFlow(TradingPair.EUR_JPY)
-    val selectedPair: StateFlow<TradingPair> = _selectedPair.asStateFlow()
 
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
@@ -34,14 +37,6 @@ object BubbleStateHolder {
 
     private val _lastSignal = MutableStateFlow<SignalResult?>(null)
     val lastSignal: StateFlow<SignalResult?> = _lastSignal.asStateFlow()
-
-    fun selectPair(pair: TradingPair) {
-        if (_selectedPair.value == pair) return
-        _selectedPair.value = pair
-        if (_scanState.value !is BubbleScanState.Scanning) {
-            _scanState.value = BubbleScanState.Idle
-        }
-    }
 
     fun setServiceRunning(running: Boolean) {
         _isServiceRunning.value = running
@@ -59,25 +54,35 @@ object BubbleStateHolder {
 
     fun triggerPredict(
         scope: CoroutineScope,
-        captureScreenBitmap: (suspend () -> Bitmap?)? = null,
+        captureScreenFrame: (suspend () -> ScreenCaptureOutcome)? = null,
     ) {
         if (activeScanJob?.isActive == true) return
-        val targetPair = _selectedPair.value
 
         activeScanJob = scope.launch {
-            val capturedBitmap = captureScreenBitmap?.invoke()
-            val hasCapturedFrame = capturedBitmap != null
+            val captureOutcome = captureScreenFrame?.invoke()
+                ?: ScreenCaptureOutcome.Failed("capture service unavailable")
+
+            val capturedBitmap = (captureOutcome as? ScreenCaptureOutcome.Captured)?.bitmap
+            val initialFailureReason = (captureOutcome as? ScreenCaptureOutcome.Failed)?.reason
 
             _scanState.value = BubbleScanState.Scanning(
                 stepIndex = 0,
-                pair = targetPair,
-                isScreenMode = hasCapturedFrame,
+                isScreenMode = capturedBitmap != null,
             )
 
-            val screenAnalysisDeferred = async(Dispatchers.Default) {
+            var screenFailureReason = initialFailureReason
+            val screenSignalDeferred = async(Dispatchers.Default) {
                 if (capturedBitmap != null) {
                     try {
-                        ScreenChartAnalyzer.analyzeBitmap(capturedBitmap, targetPair)
+                        val ocrJob = async { PairOcrDetector.detectPairLabel(capturedBitmap) }
+                        val pairLabel = ocrJob.await()
+                        when (val chartOutcome = ScreenChartAnalyzer.analyzeBitmap(capturedBitmap, pairLabel)) {
+                            is ScreenChartOutcome.Success -> chartOutcome.signal
+                            is ScreenChartOutcome.Failure -> {
+                                screenFailureReason = chartOutcome.reason
+                                null
+                            }
+                        }
                     } finally {
                         if (!capturedBitmap.isRecycled) {
                             capturedBitmap.recycle()
@@ -89,49 +94,40 @@ object BubbleStateHolder {
             }
 
             delay(800L)
-            val screenResult = screenAnalysisDeferred.await()
+            val screenResult = screenSignalDeferred.await()
 
             if (screenResult != null) {
-                _scanState.value = BubbleScanState.Scanning(
-                    stepIndex = 1,
-                    pair = targetPair,
-                    isScreenMode = true,
-                )
+                _scanState.value = BubbleScanState.Scanning(stepIndex = 1, isScreenMode = true)
                 delay(800L)
-                _scanState.value = BubbleScanState.Scanning(
-                    stepIndex = 2,
-                    pair = targetPair,
-                    isScreenMode = true,
-                )
+                _scanState.value = BubbleScanState.Scanning(stepIndex = 2, isScreenMode = true)
                 delay(800L)
 
                 _lastSignal.value = screenResult
                 _scanState.value = BubbleScanState.Result(screenResult)
             } else {
-                // Fallback to live Yahoo Finance 1m candle analysis
+                // Fallback to fixed EUR/JPY Yahoo Finance live data with explicit screen failure reason
                 val fetchDeferred = async {
-                    client.fetchClosed1mCandles(targetPair)
+                    client.fetchClosed1mCandles(YahooFinanceClient.FIXED_FALLBACK_SYMBOL)
                 }
 
-                _scanState.value = BubbleScanState.Scanning(
-                    stepIndex = 1,
-                    pair = targetPair,
-                    isScreenMode = false,
-                )
+                _scanState.value = BubbleScanState.Scanning(stepIndex = 1, isScreenMode = false)
                 delay(800L)
-                _scanState.value = BubbleScanState.Scanning(
-                    stepIndex = 2,
-                    pair = targetPair,
-                    isScreenMode = false,
-                )
+                _scanState.value = BubbleScanState.Scanning(stepIndex = 2, isScreenMode = false)
                 delay(800L)
 
+                val formattedScreenError = "Screen পড়া যায়নি: ${screenFailureReason ?: "chart not found"}"
                 val liveResult = when (val fetchResult = fetchDeferred.await()) {
                     is YahooFetchResult.Success -> {
-                        SignalAnalyzer.analyze(targetPair, fetchResult.candles)
+                        SignalAnalyzer.analyze(
+                            closedCandles = fetchResult.candles,
+                            screenFailureReason = formattedScreenError,
+                        )
                     }
                     is YahooFetchResult.Failure -> {
-                        SignalAnalyzer.unavailableResult(targetPair, fetchResult.reason)
+                        SignalAnalyzer.unavailableResult(
+                            detail = fetchResult.reason,
+                            screenFailureReason = formattedScreenError,
+                        )
                     }
                 }
 

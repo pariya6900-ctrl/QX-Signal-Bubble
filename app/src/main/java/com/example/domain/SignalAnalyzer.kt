@@ -1,14 +1,14 @@
 package com.example.domain
 
+import com.example.data.YahooFinanceClient
+import com.example.model.AnalysisSource
 import com.example.model.Candle
 import com.example.model.IndicatorSnapshot
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
-import com.example.model.TradingPair
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 object SignalAnalyzer {
     const val MIN_CLOSED_CANDLES = 55
@@ -18,8 +18,8 @@ object SignalAnalyzer {
     private const val MIN_PASS_CONFIDENCE = 55
 
     fun unavailableResult(
-        pair: TradingPair,
         detail: String? = null,
+        screenFailureReason: String? = null,
         nowMillis: Long = System.currentTimeMillis(),
     ): SignalResult {
         val enterAt = nextMinuteOpenMillis(nowMillis)
@@ -30,7 +30,7 @@ object SignalAnalyzer {
             }
         }
         return SignalResult(
-            pair = pair,
+            detectedPairLabel = "${YahooFinanceClient.FIXED_FALLBACK_PAIR_LABEL} (Live Fallback)",
             direction = SignalDirection.WAIT,
             confidencePercent = 0,
             signalTimeMillis = nowMillis,
@@ -42,18 +42,20 @@ object SignalAnalyzer {
             reasons = emptyList(),
             failedReasons = reasons,
             indicators = null,
+            source = AnalysisSource.UNAVAILABLE,
+            screenFailureReason = screenFailureReason,
         )
     }
 
     fun analyze(
-        pair: TradingPair,
         closedCandles: List<Candle>,
+        screenFailureReason: String? = null,
         nowMillis: Long = System.currentTimeMillis(),
     ): SignalResult {
         if (closedCandles.size < MIN_CLOSED_CANDLES) {
             return unavailableResult(
-                pair = pair,
                 detail = "Insufficient closed 1m candles (${closedCandles.size}/$MIN_CLOSED_CANDLES required)",
+                screenFailureReason = screenFailureReason,
                 nowMillis = nowMillis,
             )
         }
@@ -68,17 +70,22 @@ object SignalAnalyzer {
         val lastCandle = closedCandles[lastIdx]
         val price = lastCandle.close
 
-        val ema9Now = ema9Series[lastIdx] ?: return unavailableResult(pair, "EMA 9 unavailable", nowMillis)
-        val ema20Now = ema20Series[lastIdx] ?: return unavailableResult(pair, "EMA 20 unavailable", nowMillis)
-        val ema50Now = ema50Series[lastIdx] ?: return unavailableResult(pair, "EMA 50 unavailable", nowMillis)
-        val rsiNow = rsiSeries[lastIdx] ?: return unavailableResult(pair, "RSI(14) unavailable", nowMillis)
-        val rsiPrev = rsiSeries[lastIdx - 1] ?: return unavailableResult(pair, "RSI(14) history unavailable", nowMillis)
+        val ema9Now = ema9Series[lastIdx]
+            ?: return unavailableResult("EMA 9 unavailable", screenFailureReason, nowMillis)
+        val ema20Now = ema20Series[lastIdx]
+            ?: return unavailableResult("EMA 20 unavailable", screenFailureReason, nowMillis)
+        val ema50Now = ema50Series[lastIdx]
+            ?: return unavailableResult("EMA 50 unavailable", screenFailureReason, nowMillis)
+        val rsiNow = rsiSeries[lastIdx]
+            ?: return unavailableResult("RSI(14) unavailable", screenFailureReason, nowMillis)
+        val rsiPrev = rsiSeries[lastIdx - 1]
+            ?: return unavailableResult("RSI(14) history unavailable", screenFailureReason, nowMillis)
 
         val avgRange = closedCandles
             .takeLast(AVG_RANGE_PERIOD)
             .map { (it.high - it.low).coerceAtLeast(0.0) }
             .average()
-            .coerceAtLeast(price * 0.00002) // tiny guard against 0 range
+            .coerceAtLeast(price * 0.00002)
 
         val swingWindow = closedCandles.takeLast(SWING_LOOKBACK)
         val nearestResistance = findNearestResistance(swingWindow, price)
@@ -98,10 +105,11 @@ object SignalAnalyzer {
 
         val enterAt = nextMinuteOpenMillis(nowMillis)
         val endsAt = enterAt + 60_000L
+        val pairLabel = "${YahooFinanceClient.FIXED_FALLBACK_PAIR_LABEL} (Live Fallback)"
 
         if (abs(price - ema9Now) < price * 1e-7) {
             return SignalResult(
-                pair = pair,
+                detectedPairLabel = pairLabel,
                 direction = SignalDirection.WAIT,
                 confidencePercent = 40,
                 signalTimeMillis = nowMillis,
@@ -112,16 +120,18 @@ object SignalAnalyzer {
                 lastCandlePrice = price,
                 reasons = emptyList(),
                 failedReasons = listOf(
-                    "Price (${pair.formatPrice(price)}) is flat on EMA 9 (${pair.formatPrice(ema9Now)}) — no directional bias",
+                    "Price (${formatPrice(price)}) is flat on EMA 9 (${formatPrice(ema9Now)}) — no directional bias",
                 ),
                 indicators = snapshot,
+                source = AnalysisSource.LIVE_DATA,
+                screenFailureReason = screenFailureReason,
             )
         }
 
         val isBullishBias = price > ema9Now
         return if (isBullishBias) {
             evaluateCall(
-                pair = pair,
+                pairLabel = pairLabel,
                 price = price,
                 ema9Now = ema9Now,
                 ema20Now = ema20Now,
@@ -138,10 +148,11 @@ object SignalAnalyzer {
                 enterAt = enterAt,
                 endsAt = endsAt,
                 snapshot = snapshot,
+                screenFailureReason = screenFailureReason,
             )
         } else {
             evaluatePut(
-                pair = pair,
+                pairLabel = pairLabel,
                 price = price,
                 ema9Now = ema9Now,
                 ema20Now = ema20Now,
@@ -158,12 +169,13 @@ object SignalAnalyzer {
                 enterAt = enterAt,
                 endsAt = endsAt,
                 snapshot = snapshot,
+                screenFailureReason = screenFailureReason,
             )
         }
     }
 
     private fun evaluateCall(
-        pair: TradingPair,
+        pairLabel: String,
         price: Double,
         ema9Now: Double,
         ema20Now: Double,
@@ -180,6 +192,7 @@ object SignalAnalyzer {
         enterAt: Long,
         endsAt: Long,
         snapshot: IndicatorSnapshot,
+        screenFailureReason: String?,
     ): SignalResult {
         val recentBullishCross = hasRecentBullishCross(ema9Series, ema20Series, ema50Series)
         val c1Trend = ema20Now > ema50Now || recentBullishCross
@@ -196,17 +209,17 @@ object SignalAnalyzer {
         val passedReasons = mutableListOf<String>()
         val failedReasons = mutableListOf<String>()
 
-        passedReasons += "Price (${pair.formatPrice(price)}) > EMA 9 (${pair.formatPrice(ema9Now)})"
+        passedReasons += "Price (${formatPrice(price)}) > EMA 9 (${formatPrice(ema9Now)})"
 
         if (c1Trend) {
             val detail = when {
                 ema20Now > ema50Now && recentBullishCross -> "EMA 20 > EMA 50 with recent bullish cross"
-                ema20Now > ema50Now -> "EMA 20 (${pair.formatPrice(ema20Now)}) > EMA 50 (${pair.formatPrice(ema50Now)})"
+                ema20Now > ema50Now -> "EMA 20 (${formatPrice(ema20Now)}) > EMA 50 (${formatPrice(ema50Now)})"
                 else -> "Recent bullish EMA cross detected"
             }
             passedReasons += detail
         } else {
-            failedReasons += "EMA 20 (${pair.formatPrice(ema20Now)}) <= EMA 50 (${pair.formatPrice(ema50Now)}) with no recent bullish cross"
+            failedReasons += "EMA 20 (${formatPrice(ema20Now)}) <= EMA 50 (${formatPrice(ema50Now)}) with no recent bullish cross"
         }
 
         if (c2Rsi) {
@@ -219,18 +232,18 @@ object SignalAnalyzer {
             val detail = if (nearestResistance == null) {
                 "Clear above recent 30m swing high"
             } else {
-                "Room to resistance ${pair.formatPrice(nearestResistance)} (${formatNum(roomMultiple)}x avg range)"
+                "Room to resistance ${formatPrice(nearestResistance)} (${formatNum(roomMultiple)}x avg range)"
             }
             passedReasons += detail
         } else {
-            failedReasons += "Resistance at ${nearestResistance?.let { pair.formatPrice(it) }} too close (${formatNum(roomMultiple)}x < 0.8x avg range)"
+            failedReasons += "Resistance at ${nearestResistance?.let { formatPrice(it) }} too close (${formatNum(roomMultiple)}x < 0.8x avg range)"
         }
 
         val passCount = listOf(c1Trend, c2Rsi, c3Room).count { it }
         if (passCount < 2) {
             val waitConfidence = (38 + passCount * 8).coerceIn(35, 52)
             return SignalResult(
-                pair = pair,
+                detectedPairLabel = pairLabel,
                 direction = SignalDirection.WAIT,
                 confidencePercent = waitConfidence,
                 signalTimeMillis = nowMillis,
@@ -242,6 +255,8 @@ object SignalAnalyzer {
                 reasons = passedReasons,
                 failedReasons = failedReasons,
                 indicators = snapshot,
+                source = AnalysisSource.LIVE_DATA,
+                screenFailureReason = screenFailureReason,
             )
         }
 
@@ -253,7 +268,7 @@ object SignalAnalyzer {
         }
         if (c2Rsi) {
             confidence += when {
-                rsiNow > 76.0 -> 0 // Overbought caution — avoid fake certainty
+                rsiNow > 76.0 -> 0
                 rsiNow in 54.0..70.0 && (rsiNow - rsiPrev) >= 1.2 -> 6
                 else -> 3
             }
@@ -269,7 +284,7 @@ object SignalAnalyzer {
         confidence = confidence.coerceIn(MIN_PASS_CONFIDENCE, MAX_CONFIDENCE)
 
         return SignalResult(
-            pair = pair,
+            detectedPairLabel = pairLabel,
             direction = SignalDirection.CALL,
             confidencePercent = confidence,
             signalTimeMillis = nowMillis,
@@ -281,11 +296,13 @@ object SignalAnalyzer {
             reasons = passedReasons,
             failedReasons = failedReasons,
             indicators = snapshot,
+            source = AnalysisSource.LIVE_DATA,
+            screenFailureReason = screenFailureReason,
         )
     }
 
     private fun evaluatePut(
-        pair: TradingPair,
+        pairLabel: String,
         price: Double,
         ema9Now: Double,
         ema20Now: Double,
@@ -302,6 +319,7 @@ object SignalAnalyzer {
         enterAt: Long,
         endsAt: Long,
         snapshot: IndicatorSnapshot,
+        screenFailureReason: String?,
     ): SignalResult {
         val recentBearishCross = hasRecentBearishCross(ema9Series, ema20Series, ema50Series)
         val c1Trend = ema20Now < ema50Now || recentBearishCross
@@ -318,17 +336,17 @@ object SignalAnalyzer {
         val passedReasons = mutableListOf<String>()
         val failedReasons = mutableListOf<String>()
 
-        passedReasons += "Price (${pair.formatPrice(price)}) < EMA 9 (${pair.formatPrice(ema9Now)})"
+        passedReasons += "Price (${formatPrice(price)}) < EMA 9 (${formatPrice(ema9Now)})"
 
         if (c1Trend) {
             val detail = when {
                 ema20Now < ema50Now && recentBearishCross -> "EMA 20 < EMA 50 with recent bearish cross"
-                ema20Now < ema50Now -> "EMA 20 (${pair.formatPrice(ema20Now)}) < EMA 50 (${pair.formatPrice(ema50Now)})"
+                ema20Now < ema50Now -> "EMA 20 (${formatPrice(ema20Now)}) < EMA 50 (${formatPrice(ema50Now)})"
                 else -> "Recent bearish EMA cross detected"
             }
             passedReasons += detail
         } else {
-            failedReasons += "EMA 20 (${pair.formatPrice(ema20Now)}) >= EMA 50 (${pair.formatPrice(ema50Now)}) with no recent bearish cross"
+            failedReasons += "EMA 20 (${formatPrice(ema20Now)}) >= EMA 50 (${formatPrice(ema50Now)}) with no recent bearish cross"
         }
 
         if (c2Rsi) {
@@ -341,18 +359,18 @@ object SignalAnalyzer {
             val detail = if (nearestSupport == null) {
                 "Clear below recent 30m swing low"
             } else {
-                "Room to support ${pair.formatPrice(nearestSupport)} (${formatNum(roomMultiple)}x avg range)"
+                "Room to support ${formatPrice(nearestSupport)} (${formatNum(roomMultiple)}x avg range)"
             }
             passedReasons += detail
         } else {
-            failedReasons += "Support at ${nearestSupport?.let { pair.formatPrice(it) }} too close (${formatNum(roomMultiple)}x < 0.8x avg range)"
+            failedReasons += "Support at ${nearestSupport?.let { formatPrice(it) }} too close (${formatNum(roomMultiple)}x < 0.8x avg range)"
         }
 
         val passCount = listOf(c1Trend, c2Rsi, c3Room).count { it }
         if (passCount < 2) {
             val waitConfidence = (38 + passCount * 8).coerceIn(35, 52)
             return SignalResult(
-                pair = pair,
+                detectedPairLabel = pairLabel,
                 direction = SignalDirection.WAIT,
                 confidencePercent = waitConfidence,
                 signalTimeMillis = nowMillis,
@@ -364,6 +382,8 @@ object SignalAnalyzer {
                 reasons = passedReasons,
                 failedReasons = failedReasons,
                 indicators = snapshot,
+                source = AnalysisSource.LIVE_DATA,
+                screenFailureReason = screenFailureReason,
             )
         }
 
@@ -375,7 +395,7 @@ object SignalAnalyzer {
         }
         if (c2Rsi) {
             confidence += when {
-                rsiNow < 24.0 -> 0 // Oversold caution — avoid fake certainty
+                rsiNow < 24.0 -> 0
                 rsiNow in 30.0..46.0 && (rsiPrev - rsiNow) >= 1.2 -> 6
                 else -> 3
             }
@@ -391,7 +411,7 @@ object SignalAnalyzer {
         confidence = confidence.coerceIn(MIN_PASS_CONFIDENCE, MAX_CONFIDENCE)
 
         return SignalResult(
-            pair = pair,
+            detectedPairLabel = pairLabel,
             direction = SignalDirection.PUT,
             confidencePercent = confidence,
             signalTimeMillis = nowMillis,
@@ -403,10 +423,14 @@ object SignalAnalyzer {
             reasons = passedReasons,
             failedReasons = failedReasons,
             indicators = snapshot,
+            source = AnalysisSource.LIVE_DATA,
+            screenFailureReason = screenFailureReason,
         )
     }
 
     fun nextMinuteOpenMillis(nowMillis: Long): Long = ((nowMillis / 60_000L) + 1L) * 60_000L
+
+    fun formatPrice(price: Double): String = String.format(Locale.US, "%.3f", price)
 
     fun computeEmaSeries(values: List<Double>, period: Int): List<Double?> {
         val result = MutableList<Double?>(values.size) { null }

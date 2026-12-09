@@ -47,7 +47,9 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
 import com.example.R
 import com.example.data.BubbleStateHolder
+import com.example.data.ScreenCaptureOutcome
 import com.example.data.ScreenCaptureStore
+import com.example.data.ScreenCaptureToken
 import com.example.ui.overlay.OverlayBubbleRoot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +62,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.math.hypot
 import kotlin.math.min
@@ -217,23 +220,20 @@ class FloatingBubbleService : Service() {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
                 val isExpanded by BubbleStateHolder.isExpanded.collectAsStateWithLifecycle()
-                val selectedPair by BubbleStateHolder.selectedPair.collectAsStateWithLifecycle()
                 val scanState by BubbleStateHolder.scanState.collectAsStateWithLifecycle()
                 val lastSignal by BubbleStateHolder.lastSignal.collectAsStateWithLifecycle()
 
                 OverlayBubbleRoot(
                     isExpanded = isExpanded,
-                    selectedPair = selectedPair,
                     scanState = scanState,
                     lastSignal = lastSignal,
                     onBubbleTap = { BubbleStateHolder.setExpanded(true) },
                     onMinimize = { BubbleStateHolder.setExpanded(false) },
                     onCloseService = { stopBubbleService() },
-                    onSelectPair = { pair -> BubbleStateHolder.selectPair(pair) },
                     onPredict = {
                         BubbleStateHolder.triggerPredict(
                             scope = serviceScope,
-                            captureScreenBitmap = { captureSingleScreenFrame() },
+                            captureScreenFrame = { captureSingleScreenFrame() },
                         )
                     },
                 )
@@ -259,67 +259,118 @@ class FloatingBubbleService : Service() {
     }
 
     /**
-     * Hides the floating overlay so it never obscures the chart, captures a single screen frame
-     * via MediaProjection, stops the projection immediately, and restores the overlay.
+     * Ensures valid MediaProjection consent (requesting fresh consent via transparent trampoline if
+     * missing or already consumed on Android 14+), hides the overlay card during capture, captures
+     * a single non-blank frame, stops the projection cleanly, and restores the overlay.
      */
-    private suspend fun captureSingleScreenFrame(): Bitmap? {
-        val token = ScreenCaptureStore.peekToken() ?: return null
-        val projectionManager =
-            getSystemService(MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: return null
+    private suspend fun captureSingleScreenFrame(): ScreenCaptureOutcome =
+        withContext(Dispatchers.Main.immediate) {
+            val projectionManager =
+                getSystemService(MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                    ?: return@withContext ScreenCaptureOutcome.Failed("MediaProjection unavailable")
 
-        return withContext(Dispatchers.Main.immediate) {
             setOverlayHiddenForCapture(true)
-            // Allow compositor to render a clean frame without the floating card
-            delay(180L)
-
-            var projection: MediaProjection? = null
-            var virtualDisplay: VirtualDisplay? = null
-            var imageReader: ImageReader? = null
-            var projectionCallback: MediaProjection.Callback? = null
-            val captureThread = HandlerThread("qx_screen_capture").apply { start() }
-            val captureHandler = Handler(captureThread.looper)
-
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    try {
-                        startServiceForeground(includeMediaProjection = true)
-                    } catch (_: SecurityException) {
-                        ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
-                        return@withContext null
+                var token = ScreenCaptureStore.peekToken()
+                if (token == null) {
+                    val granted = ScreenCaptureStore.requestFreshConsentViaTrampoline(this@FloatingBubbleService)
+                    if (!granted) {
+                        return@withContext ScreenCaptureOutcome.Failed("permission denied")
+                    }
+                    token = ScreenCaptureStore.peekToken()
+                        ?: return@withContext ScreenCaptureOutcome.Failed("permission denied")
+                }
+
+                // Wait for compositor to render the underlying chart cleanly without the floating card
+                delay(240L)
+
+                val firstAttempt = attemptSingleFrameCapture(projectionManager, token)
+                if (firstAttempt is SingleCaptureResult.Success) {
+                    return@withContext ScreenCaptureOutcome.Captured(firstAttempt.bitmap)
+                }
+
+                // If Android 14+ invalidated/consumed the token, automatically request fresh consent once
+                if (firstAttempt is SingleCaptureResult.TokenRejected) {
+                    ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+                    val reGranted = ScreenCaptureStore.requestFreshConsentViaTrampoline(this@FloatingBubbleService)
+                    if (!reGranted) {
+                        return@withContext ScreenCaptureOutcome.Failed("permission denied")
+                    }
+                    val freshToken = ScreenCaptureStore.peekToken()
+                        ?: return@withContext ScreenCaptureOutcome.Failed("permission denied")
+
+                    delay(240L)
+                    return@withContext when (val retry = attemptSingleFrameCapture(projectionManager, freshToken)) {
+                        is SingleCaptureResult.Success -> ScreenCaptureOutcome.Captured(retry.bitmap)
+                        is SingleCaptureResult.TokenRejected -> ScreenCaptureOutcome.Failed("capture rejected by system")
+                        is SingleCaptureResult.Failed -> ScreenCaptureOutcome.Failed(retry.reason)
                     }
                 }
 
-                projection = try {
-                    projectionManager.getMediaProjection(token.resultCode, token.data)
+                val reason = (firstAttempt as SingleCaptureResult.Failed).reason
+                ScreenCaptureOutcome.Failed(reason)
+            } finally {
+                setOverlayHiddenForCapture(false)
+            }
+        }
+
+    private sealed interface SingleCaptureResult {
+        data class Success(val bitmap: Bitmap) : SingleCaptureResult
+        data object TokenRejected : SingleCaptureResult
+        data class Failed(val reason: String) : SingleCaptureResult
+    }
+
+    private suspend fun attemptSingleFrameCapture(
+        projectionManager: MediaProjectionManager,
+        token: ScreenCaptureToken,
+    ): SingleCaptureResult {
+        var projection: MediaProjection? = null
+        var virtualDisplay: VirtualDisplay? = null
+        var imageReader: ImageReader? = null
+        var projectionCallback: MediaProjection.Callback? = null
+        val captureThread = HandlerThread("qx_screen_capture").apply { start() }
+        val captureHandler = Handler(captureThread.looper)
+
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                try {
+                    startServiceForeground(includeMediaProjection = true)
                 } catch (_: SecurityException) {
-                    ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
-                    null
-                } catch (_: IllegalStateException) {
-                    ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
-                    null
+                    return SingleCaptureResult.TokenRejected
                 }
+            }
 
-                if (projection == null) {
-                    return@withContext null
+            projection = try {
+                projectionManager.getMediaProjection(token.resultCode, token.data)
+            } catch (_: SecurityException) {
+                return SingleCaptureResult.TokenRejected
+            } catch (_: IllegalStateException) {
+                return SingleCaptureResult.TokenRejected
+            }
+
+            if (projection == null) {
+                return SingleCaptureResult.TokenRejected
+            }
+
+            val (capWidth, capHeight, densityDpi) = getCaptureDimensions()
+            imageReader = ImageReader.newInstance(
+                capWidth,
+                capHeight,
+                PixelFormat.RGBA_8888,
+                3,
+            )
+
+            // Register callback BEFORE createVirtualDisplay (required on Android 14+)
+            val callback = object : MediaProjection.Callback() {
+                override fun onStop() {
+                    // Clean shutdown hook
                 }
+            }
+            projectionCallback = callback
+            projection.registerCallback(callback, captureHandler)
 
-                val (capWidth, capHeight, densityDpi) = getCaptureDimensions()
-                imageReader = ImageReader.newInstance(
-                    capWidth,
-                    capHeight,
-                    PixelFormat.RGBA_8888,
-                    2,
-                )
-
-                val callback = object : MediaProjection.Callback() {
-                    override fun onStop() {
-                        // Projection stopped
-                    }
-                }
-                projectionCallback = callback
-                projection.registerCallback(callback, captureHandler)
-
-                virtualDisplay = projection.createVirtualDisplay(
+            virtualDisplay = try {
+                projection.createVirtualDisplay(
                     "QXChartCapture",
                     capWidth,
                     capHeight,
@@ -329,36 +380,45 @@ class FloatingBubbleService : Service() {
                     null,
                     captureHandler,
                 )
+            } catch (_: SecurityException) {
+                return SingleCaptureResult.TokenRejected
+            }
 
-                withTimeoutOrNull(2200L) {
-                    awaitSingleBitmap(imageReader, captureHandler, capWidth, capHeight)
-                }
+            val captured = withTimeoutOrNull(2600L) {
+                awaitSingleBitmap(imageReader, captureHandler, capWidth, capHeight)
+            }
+
+            if (captured != null) {
+                SingleCaptureResult.Success(captured)
+            } else {
+                SingleCaptureResult.Failed("capture failed (timeout waiting for frame)")
+            }
+        } catch (e: SecurityException) {
+            SingleCaptureResult.TokenRejected
+        } catch (e: Exception) {
+            SingleCaptureResult.Failed("capture failed (${e.javaClass.simpleName})")
+        } finally {
+            try {
+                virtualDisplay?.release()
             } catch (_: Exception) {
-                null
-            } finally {
+            }
+            try {
+                imageReader?.setOnImageAvailableListener(null, null)
+                imageReader?.close()
+            } catch (_: Exception) {
+            }
+            try {
+                projectionCallback?.let { projection?.unregisterCallback(it) }
+                projection?.stop()
+            } catch (_: Exception) {
+            }
+            captureThread.quitSafely()
+            ScreenCaptureStore.onProjectionConsumed()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 try {
-                    virtualDisplay?.release()
+                    startServiceForeground(includeMediaProjection = false)
                 } catch (_: Exception) {
                 }
-                try {
-                    imageReader?.setOnImageAvailableListener(null, null)
-                    imageReader?.close()
-                } catch (_: Exception) {
-                }
-                try {
-                    projectionCallback?.let { projection?.unregisterCallback(it) }
-                    projection?.stop()
-                } catch (_: Exception) {
-                }
-                captureThread.quitSafely()
-                ScreenCaptureStore.onProjectionConsumed()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    try {
-                        startServiceForeground(includeMediaProjection = false)
-                    } catch (_: Exception) {
-                    }
-                }
-                setOverlayHiddenForCapture(false)
             }
         }
     }
@@ -369,9 +429,11 @@ class FloatingBubbleService : Service() {
         targetWidth: Int,
         targetHeight: Int,
     ): Bitmap? = suspendCancellableCoroutine { cont ->
-        val handled = AtomicBoolean(false)
+        val completed = AtomicBoolean(false)
+        val blankRetries = AtomicInteger(0)
+
         imageReader.setOnImageAvailableListener({ reader ->
-            if (handled.get()) return@setOnImageAvailableListener
+            if (completed.get()) return@setOnImageAvailableListener
             val image = try {
                 reader.acquireLatestImage()
             } catch (_: Exception) {
@@ -379,22 +441,23 @@ class FloatingBubbleService : Service() {
             } ?: return@setOnImageAvailableListener
 
             try {
-                if (!handled.compareAndSet(false, true)) {
-                    image.close()
-                    return@setOnImageAvailableListener
-                }
                 val planes = image.planes
                 if (planes.isEmpty()) {
                     image.close()
-                    if (cont.isActive) cont.resume(null)
                     return@setOnImageAvailableListener
                 }
                 val plane = planes[0]
                 val buffer = plane.buffer
-                val pixelStride = plane.pixelStride
+                buffer.rewind()
+                if (!buffer.hasRemaining()) {
+                    image.close()
+                    return@setOnImageAvailableListener
+                }
+
+                val pixelStride = plane.pixelStride.coerceAtLeast(4)
                 val rowStride = plane.rowStride
-                val rowPadding = rowStride - pixelStride * targetWidth
-                val paddedWidth = targetWidth + (rowPadding / pixelStride).coerceAtLeast(0)
+                val rowPadding = (rowStride - pixelStride * targetWidth).coerceAtLeast(0)
+                val paddedWidth = targetWidth + (rowPadding / pixelStride)
 
                 val rawBitmap = Bitmap.createBitmap(
                     paddedWidth,
@@ -411,23 +474,51 @@ class FloatingBubbleService : Service() {
                 } else {
                     rawBitmap
                 }
-                if (cont.isActive) cont.resume(finalBitmap)
+
+                // Skip up to 2 all-black/empty initial compositor frames if surface isn't ready yet
+                if (isMostlyBlankFrame(finalBitmap) && blankRetries.incrementAndGet() <= 2) {
+                    finalBitmap.recycle()
+                    return@setOnImageAvailableListener
+                }
+
+                if (completed.compareAndSet(false, true)) {
+                    if (cont.isActive) cont.resume(finalBitmap) else finalBitmap.recycle()
+                } else {
+                    finalBitmap.recycle()
+                }
             } catch (_: Exception) {
                 try {
                     image.close()
                 } catch (_: Exception) {
                 }
-                if (cont.isActive) cont.resume(null)
             }
         }, handler)
 
         cont.invokeOnCancellation {
-            handled.set(true)
+            completed.set(true)
             try {
                 imageReader.setOnImageAvailableListener(null, null)
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun isMostlyBlankFrame(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return true
+        val stepX = (w / 8).coerceAtLeast(1)
+        val stepY = (h / 8).coerceAtLeast(1)
+        for (y in stepY / 2 until h step stepY) {
+            for (x in stepX / 2 until w step stepX) {
+                val px = bitmap.getPixel(x, y)
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                if (r > 6 || g > 6 || b > 6) return false
+            }
+        }
+        return true
     }
 
     private fun getCaptureDimensions(): Triple<Int, Int, Int> {
@@ -443,7 +534,8 @@ class FloatingBubbleService : Service() {
             metrics.heightPixels
         }.coerceAtLeast(640)
 
-        val capW = min(rawW, 720)
+        // Keep up to 1080px width for crisp OCR of top pair label + accurate candle edges
+        val capW = min(rawW, 1080)
         val capH = ((rawH.toLong() * capW.toLong()) / rawW.toLong()).toInt().coerceAtLeast(320)
         return Triple(capW, capH, metrics.densityDpi)
     }

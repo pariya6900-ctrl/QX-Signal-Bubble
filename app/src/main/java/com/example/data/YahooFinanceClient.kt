@@ -1,7 +1,6 @@
 package com.example.data
 
 import com.example.model.Candle
-import com.example.model.TradingPair
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -18,12 +17,12 @@ class YahooFinanceClient(
     private val httpClient: OkHttpClient = defaultOkHttpClient(),
 ) {
     suspend fun fetchClosed1mCandles(
-        pair: TradingPair,
+        symbol: String = FIXED_FALLBACK_SYMBOL,
         nowSec: Long = System.currentTimeMillis() / 1000L,
     ): YahooFetchResult = withContext(Dispatchers.IO) {
         val urls = listOf(
-            "https://query1.finance.yahoo.com/v8/finance/chart/${pair.yahooSymbol}?interval=1m&range=1d",
-            "https://query2.finance.yahoo.com/v8/finance/chart/${pair.yahooSymbol}?interval=1m&range=1d",
+            "https://query1.finance.yahoo.com/v8/finance/chart/$symbol?interval=1m&range=1d",
+            "https://query2.finance.yahoo.com/v8/finance/chart/$symbol?interval=1m&range=1d",
         )
 
         var lastError = "Network request failed"
@@ -61,6 +60,9 @@ class YahooFinanceClient(
     }
 
     companion object {
+        const val FIXED_FALLBACK_SYMBOL = "EURJPY=X"
+        const val FIXED_FALLBACK_PAIR_LABEL = "EUR/JPY"
+
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
@@ -121,7 +123,6 @@ class YahooFinanceClient(
                 if (o <= 0.0 || h <= 0.0 || l <= 0.0 || c <= 0.0) continue
                 if (h < l) continue
 
-                // Only keep strictly closed 1m candles: [ts, ts + 60) must be <= nowSec
                 if (ts + 60L > nowSec) continue
 
                 byTimestamp[ts] = Candle(

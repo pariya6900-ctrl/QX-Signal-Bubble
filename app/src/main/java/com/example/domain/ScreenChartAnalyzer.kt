@@ -4,14 +4,18 @@ import android.graphics.Bitmap
 import com.example.model.AnalysisSource
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
-import com.example.model.TradingPair
 import kotlin.math.max
 import kotlin.math.min
 
+sealed interface ScreenChartOutcome {
+    data class Success(val signal: SignalResult) : ScreenChartOutcome
+    data class Failure(val reason: String) : ScreenChartOutcome
+}
+
 object ScreenChartAnalyzer {
 
-    private const val MIN_CLUSTERS = 4
-    private const val MIN_TOTAL_CANDLE_PIXELS = 120
+    private const val MIN_CLUSTERS = 3
+    private const val MIN_TOTAL_CANDLE_PIXELS = 36
     private const val MAX_SCREEN_CONFIDENCE = 82
     private const val MIN_SCREEN_CONFIDENCE = 56
 
@@ -50,42 +54,48 @@ object ScreenChartAnalyzer {
 
     fun analyzeBitmap(
         bitmap: Bitmap,
-        pair: TradingPair,
+        detectedPairLabel: String,
         nowMillis: Long = System.currentTimeMillis(),
-    ): SignalResult? {
+    ): ScreenChartOutcome {
         val w = bitmap.width
         val h = bitmap.height
-        if (w < 80 || h < 80) return null
+        if (w < 80 || h < 80) {
+            return ScreenChartOutcome.Failure("captured frame too small (${w}x$h)")
+        }
 
-        // Crop to middle 65% of height (16%..81%) and exclude right-side price axis labels
-        val leftX = (w * 0.02f).toInt().coerceIn(0, w - 1)
-        val rightX = (w * 0.94f).toInt().coerceIn(leftX + 1, w)
-        val topY = (h * 0.16f).toInt().coerceIn(0, h - 1)
-        val bottomY = (h * 0.81f).toInt().coerceIn(topY + 1, h)
+        // Generous chart crop: middle 68% of height (14%..82%) and 1%..95% width
+        val leftX = (w * 0.01f).toInt().coerceIn(0, w - 1)
+        val rightX = (w * 0.95f).toInt().coerceIn(leftX + 1, w)
+        val topY = (h * 0.14f).toInt().coerceIn(0, h - 1)
+        val bottomY = (h * 0.82f).toInt().coerceIn(topY + 1, h)
 
         val cropW = rightX - leftX
         val cropH = bottomY - topY
-        if (cropW < 40 || cropH < 40) return null
+        if (cropW < 40 || cropH < 40) {
+            return ScreenChartOutcome.Failure("chart crop invalid")
+        }
 
         val pixels = IntArray(cropW * cropH)
         bitmap.getPixels(pixels, 0, cropW, leftX, topY, cropW, cropH)
-        return analyzeCroppedPixels(pixels, cropW, cropH, pair, nowMillis)
+        return analyzeCroppedPixels(pixels, cropW, cropH, detectedPairLabel, nowMillis)
     }
 
     fun analyzeCroppedPixels(
         pixels: IntArray,
         cropW: Int,
         cropH: Int,
-        pair: TradingPair,
+        detectedPairLabel: String,
         nowMillis: Long = System.currentTimeMillis(),
-    ): SignalResult? {
-        if (pixels.size < cropW * cropH || cropW < 20 || cropH < 20) return null
+    ): ScreenChartOutcome {
+        if (pixels.size < cropW * cropH || cropW < 20 || cropH < 20) {
+            return ScreenChartOutcome.Failure("invalid pixel buffer")
+        }
 
         val greenCounts = IntArray(cropW)
         val redCounts = IntArray(cropW)
         var totalCandlePixels = 0
 
-        // Pass 1: count green/teal and red candle pixels per column
+        // Pass 1: count green/teal and red candle pixels per x column
         for (y in 0 until cropH) {
             val rowOffset = y * cropW
             for (x in 0 until cropW) {
@@ -103,22 +113,25 @@ object ScreenChartAnalyzer {
             }
         }
 
-        if (totalCandlePixels < MIN_TOTAL_CANDLE_PIXELS) return null
+        if (totalCandlePixels < MIN_TOTAL_CANDLE_PIXELS) {
+            return ScreenChartOutcome.Failure("chart not found ($totalCandlePixels candle px detected)")
+        }
 
-        val minPixelsPerCol = max(2, (cropH * 0.008f).toInt())
+        // Tolerant per-column threshold so zoomed-out Quotex candles are kept
+        val minPixelsPerCol = 2
         val colColors = arrayOfNulls<CandleColor>(cropW)
         for (x in 0 until cropW) {
             val g = greenCounts[x]
             val r = redCounts[x]
             colColors[x] = when {
-                g >= minPixelsPerCol && g > r * 1.3 -> CandleColor.GREEN
-                r >= minPixelsPerCol && r > g * 1.3 -> CandleColor.RED
+                g >= minPixelsPerCol && g > r * 1.2 -> CandleColor.GREEN
+                r >= minPixelsPerCol && r > g * 1.2 -> CandleColor.RED
                 else -> null
             }
         }
 
         // Pass 2: cluster adjacent active columns of the same color (allowing 1px AA gap)
-        val maxCandleWidth = max(12, (cropW * 0.09f).toInt())
+        val maxCandleWidth = max(16, (cropW * 0.11f).toInt())
         val clusters = mutableListOf<DetectedCandle>()
         var x = 0
         while (x < cropW) {
@@ -152,15 +165,19 @@ object ScreenChartAnalyzer {
             }
         }
 
-        if (clusters.size < MIN_CLUSTERS) return null
+        if (clusters.size < MIN_CLUSTERS) {
+            return ScreenChartOutcome.Failure(
+                "chart not found (${clusters.size} candles detected, need $MIN_CLUSTERS+)",
+            )
+        }
 
         val recent = clusters.takeLast(10)
         val sequence = recent.joinToString(" ") { it.color.shortCode }
         val trend = computeTrend(recent)
         val zoneInfo = computeZone(clusters, recent.last())
 
-        return buildScreenSignal(
-            pair = pair,
+        val signal = buildScreenSignal(
+            detectedPairLabel = detectedPairLabel,
             recent = recent,
             sequence = sequence,
             trend = trend,
@@ -168,6 +185,7 @@ object ScreenChartAnalyzer {
             posFromTop = zoneInfo.second,
             nowMillis = nowMillis,
         )
+        return ScreenChartOutcome.Success(signal)
     }
 
     private fun extractClusterMetrics(
@@ -201,7 +219,7 @@ object ScreenChartAnalyzer {
             }
         }
 
-        if (totalMatching < 10 || wickBottom <= wickTop || (wickBottom - wickTop + 1) < 4) {
+        if (totalMatching < 4 || wickBottom <= wickTop || (wickBottom - wickTop + 1) < 3) {
             return null
         }
 
@@ -231,15 +249,15 @@ object ScreenChartAnalyzer {
     }
 
     private fun computeTrend(recent: List<DetectedCandle>): ChartTrend {
-        if (recent.size < 4) return ChartTrend.FLAT
+        if (recent.size < 3) return ChartTrend.FLAT
         val mid = recent.size / 2
         val firstHalfAvgY = recent.take(mid).map { it.bodyCenterY }.average()
         val secondHalfAvgY = recent.drop(mid).map { it.bodyCenterY }.average()
 
         val spanY = (recent.maxOf { it.wickBottomY } - recent.minOf { it.wickTopY })
-            .coerceAtLeast(16)
+            .coerceAtLeast(12)
             .toDouble()
-        val riseOnScreen = firstHalfAvgY - secondHalfAvgY // smaller Y = higher price
+        val riseOnScreen = firstHalfAvgY - secondHalfAvgY
 
         return when {
             riseOnScreen > spanY * 0.08 -> ChartTrend.RISING
@@ -254,7 +272,7 @@ object ScreenChartAnalyzer {
     ): Pair<ChartZone, Double> {
         val minY = allCandles.minOf { it.wickTopY }.toDouble()
         val maxY = allCandles.maxOf { it.wickBottomY }.toDouble()
-        val range = (maxY - minY).coerceAtLeast(12.0)
+        val range = (maxY - minY).coerceAtLeast(10.0)
         val posFromTop = ((last.bodyCenterY - minY) / range).coerceIn(0.0, 1.0)
         val zone = when {
             posFromTop <= 0.24 -> ChartZone.TOP_RESISTANCE
@@ -265,7 +283,7 @@ object ScreenChartAnalyzer {
     }
 
     private fun buildScreenSignal(
-        pair: TradingPair,
+        detectedPairLabel: String,
         recent: List<DetectedCandle>,
         sequence: String,
         trend: ChartTrend,
@@ -287,7 +305,6 @@ object ScreenChartAnalyzer {
 
         val zoneSummary = "${trend.label} • ${zone.label}"
 
-        // 1) Bullish continuation or support bounce
         val bullishTrendCall = trend == ChartTrend.RISING &&
             last.color == CandleColor.GREEN &&
             posFromTop > 0.14 &&
@@ -323,7 +340,7 @@ object ScreenChartAnalyzer {
             }
             val finalConf = conf.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
             return SignalResult(
-                pair = pair,
+                detectedPairLabel = detectedPairLabel,
                 direction = SignalDirection.CALL,
                 confidencePercent = finalConf,
                 signalTimeMillis = nowMillis,
@@ -344,7 +361,6 @@ object ScreenChartAnalyzer {
             )
         }
 
-        // 2) Bearish continuation or top resistance rejection
         val bearishTrendPut = trend == ChartTrend.FALLING &&
             last.color == CandleColor.RED &&
             posFromTop < 0.86 &&
@@ -380,7 +396,7 @@ object ScreenChartAnalyzer {
             }
             val finalConf = conf.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
             return SignalResult(
-                pair = pair,
+                detectedPairLabel = detectedPairLabel,
                 direction = SignalDirection.PUT,
                 confidencePercent = finalConf,
                 signalTimeMillis = nowMillis,
@@ -401,7 +417,6 @@ object ScreenChartAnalyzer {
             )
         }
 
-        // 3) Mixed / unclear / blocked by zone -> WAIT
         val failedReasons = mutableListOf<String>()
         if (trend == ChartTrend.FLAT) {
             failedReasons += "Visible candles are sideways / choppy ($sequence)"
@@ -429,7 +444,7 @@ object ScreenChartAnalyzer {
         }
 
         return SignalResult(
-            pair = pair,
+            detectedPairLabel = detectedPairLabel,
             direction = SignalDirection.WAIT,
             confidencePercent = 44,
             signalTimeMillis = nowMillis,
@@ -447,22 +462,25 @@ object ScreenChartAnalyzer {
     }
 
     /**
-     * Pure Kotlin RGB -> HSV candle pixel classifier (zero per-pixel allocations).
-     * Green/Teal: Hue 95..185 deg, Sat >= 0.30, Val >= 0.25.
-     * Red/Coral: Hue <= 22 or >= 335 deg, Sat >= 0.32, Val >= 0.25.
+     * Wide HSV + RGB channel-dominance classifier tuned for Quotex dark charts
+     * (teal/emerald greens and coral/crimson reds, including anti-aliased edges).
      */
     fun classifyCandlePixel(argb: Int): CandleColor? {
-        val r = ((argb ushr 16) and 0xFF) / 255f
-        val g = ((argb ushr 8) and 0xFF) / 255f
-        val b = (argb and 0xFF) / 255f
+        val rInt = (argb ushr 16) and 0xFF
+        val gInt = (argb ushr 8) and 0xFF
+        val bInt = argb and 0xFF
+
+        val r = rInt / 255f
+        val g = gInt / 255f
+        val b = bInt / 255f
 
         val maxC = max(r, max(g, b))
         val minC = min(r, min(g, b))
         val delta = maxC - minC
 
-        if (maxC < 0.25f || delta <= 0.001f) return null
+        if (maxC < 0.20f || delta <= 0.001f) return null
         val sat = delta / maxC
-        if (sat < 0.30f) return null
+        if (sat < 0.20f) return null
 
         var hue = when (maxC) {
             r -> 60f * (((g - b) / delta) % 6f)
@@ -472,8 +490,8 @@ object ScreenChartAnalyzer {
         if (hue < 0f) hue += 360f
 
         return when {
-            hue in 95f..185f && sat >= 0.30f -> CandleColor.GREEN
-            (hue <= 22f || hue >= 335f) && sat >= 0.32f -> CandleColor.RED
+            hue in 80f..195f && sat >= 0.20f && (gInt - rInt) >= 15 -> CandleColor.GREEN
+            (hue <= 28f || hue >= 325f) && sat >= 0.22f && (rInt - gInt) >= 15 -> CandleColor.RED
             else -> null
         }
     }

@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -63,7 +64,6 @@ import com.example.data.ScreenConsentStatus
 import com.example.model.AnalysisSource
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
-import com.example.model.TradingPair
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.QxAmber
 import com.example.ui.theme.QxBorderSubtle
@@ -84,12 +84,10 @@ import java.util.Locale
 
 @Composable
 fun MainScreen(
-    selectedPair: TradingPair,
     isServiceRunning: Boolean,
     permissions: PermissionUiState,
     screenConsentStatus: ScreenConsentStatus,
     lastSignal: SignalResult?,
-    onSelectPair: (TradingPair) -> Unit,
     onStartBubbleClick: () -> Unit,
     onStopBubbleClick: () -> Unit,
     onGrantOverlayPermissionClick: () -> Unit,
@@ -143,11 +141,6 @@ fun MainScreen(
                     onRequestScreenCaptureClick = onRequestScreenCaptureClick,
                 )
 
-                PairSelectorCard(
-                    selectedPair = selectedPair,
-                    onSelectPair = onSelectPair,
-                )
-
                 PrimaryControlSection(
                     isServiceRunning = isServiceRunning,
                     hasOverlayPermission = permissions.hasOverlayPermission,
@@ -155,10 +148,10 @@ fun MainScreen(
                     onStopBubbleClick = onStopBubbleClick,
                 )
 
+                InstructionsCard()
+
                 if (lastSignal != null) {
                     LastSignalSummaryCard(signal = lastSignal)
-                } else {
-                    HowItWorksCard()
                 }
 
                 DisclaimerCard()
@@ -407,80 +400,6 @@ private fun PermissionCard(
 }
 
 @Composable
-private fun PairSelectorCard(
-    selectedPair: TradingPair,
-    onSelectPair: (TradingPair) -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = QxNavySurface,
-        border = BorderStroke(1.dp, QxBorderSubtle),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.pair_selector_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = QxTextPrimary,
-                )
-                Text(
-                    text = selectedPair.yahooSymbol,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 11.sp,
-                    color = QxCyan,
-                )
-            }
-
-            val rows = TradingPair.entries.chunked(3)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                rows.forEach { rowPairs ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        rowPairs.forEach { pair ->
-                            val isSelected = pair == selectedPair
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelectPair(pair) }
-                                    .testTag("pair_chip_${pair.name}"),
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) QxCyan.copy(alpha = 0.16f) else QxNavyCard,
-                                border = BorderStroke(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) QxCyan else QxBorderSubtle,
-                                ),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = pair.displayName,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        fontSize = 13.sp,
-                                        color = if (isSelected) QxCyan else QxTextSecondary,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun PrimaryControlSection(
     isServiceRunning: Boolean,
     hasOverlayPermission: Boolean,
@@ -566,9 +485,11 @@ private fun PrimaryControlSection(
 }
 
 @Composable
-private fun HowItWorksCard() {
+private fun InstructionsCard() {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("instructions_card"),
         shape = RoundedCornerShape(18.dp),
         color = QxNavySurface,
         border = BorderStroke(1.dp, QxBorderSubtle),
@@ -578,24 +499,19 @@ private fun HowItWorksCard() {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "HOW TO USE OVER QUOTEX",
+                text = stringResource(R.string.instructions_title),
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 11.sp,
                 color = QxCyan,
             )
             Text(
-                text = "1. Tap Start Floating Bubble and switch to your trading app.",
+                text = stringResource(R.string.instructions_bn),
                 style = MaterialTheme.typography.bodyMedium,
                 color = QxTextPrimary,
             )
             Text(
-                text = "2. Drag the QX bubble anywhere on screen; tap it to open the 300dp signal card.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = QxTextSecondary,
-            )
-            Text(
-                text = "3. Tap PREDICT to analyze live closed 1-minute candles (EMA 9/20/50, RSI 14, swing S/R).",
+                text = stringResource(R.string.instructions_en),
                 style = MaterialTheme.typography.bodyMedium,
                 color = QxTextSecondary,
             )
@@ -615,8 +531,8 @@ private fun ScreenAnalysisCard(
     }
     val statusLabel = when (consentStatus) {
         ScreenConsentStatus.GRANTED -> "READY"
-        ScreenConsentStatus.NOT_REQUESTED -> "OPTIONAL"
-        ScreenConsentStatus.DENIED -> "FALLBACK: LIVE DATA"
+        ScreenConsentStatus.NOT_REQUESTED -> "AUTO ON PREDICT"
+        ScreenConsentStatus.DENIED -> "DENIED"
         ScreenConsentStatus.NEEDS_REFRESH -> "REFRESH NEEDED"
     }
 
@@ -765,6 +681,7 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Icon(
                         imageVector = when (signal.direction) {
@@ -776,9 +693,11 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                         tint = accent,
                     )
                     Text(
-                        text = "${signal.direction.name} • ${signal.pair.displayName}",
+                        text = "${signal.direction.name} • ${signal.detectedPairLabel}",
                         style = MaterialTheme.typography.titleLarge,
                         color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Text(
@@ -791,6 +710,15 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     color = accent,
+                )
+            }
+
+            signal.screenFailureReason?.let { reason ->
+                Text(
+                    text = reason,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = QxAmber,
                 )
             }
 

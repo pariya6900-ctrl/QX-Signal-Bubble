@@ -11,7 +11,6 @@ import com.example.data.BubbleStateHolder
 import com.example.data.ScreenCaptureStore
 import com.example.data.ScreenConsentStatus
 import com.example.model.SignalResult
-import com.example.model.TradingPair
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,7 +23,6 @@ data class PermissionUiState(
 )
 
 class MainViewModel : ViewModel() {
-    val selectedPair: StateFlow<TradingPair> = BubbleStateHolder.selectedPair
     val isServiceRunning: StateFlow<Boolean> = BubbleStateHolder.isServiceRunning
     val lastSignal: StateFlow<SignalResult?> = BubbleStateHolder.lastSignal
     val screenConsentStatus: StateFlow<ScreenConsentStatus> = ScreenCaptureStore.consentStatus
@@ -54,10 +52,6 @@ class MainViewModel : ViewModel() {
         if (!overlayGranted && BubbleStateHolder.isServiceRunning.value) {
             BubbleStateHolder.setServiceRunning(false)
         }
-    }
-
-    fun selectPair(pair: TradingPair) {
-        BubbleStateHolder.selectPair(pair)
     }
 
     fun setOverlayPromptMessage(message: String?) {

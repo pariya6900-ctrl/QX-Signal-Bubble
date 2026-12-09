@@ -1,14 +1,14 @@
 package com.example
 
+import com.example.domain.PairOcrDetector
 import com.example.domain.ScreenChartAnalyzer
+import com.example.domain.ScreenChartOutcome
 import com.example.domain.SignalAnalyzer
 import com.example.model.AnalysisSource
 import com.example.model.Candle
 import com.example.model.SignalDirection
-import com.example.model.TradingPair
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,9 +20,14 @@ class SignalEngineTest {
         val fewCandles = (0 until 20).map { i ->
             Candle(1700000000L + i * 60L, 161.0, 161.1, 160.9, 161.05)
         }
-        val result = SignalAnalyzer.analyze(TradingPair.EUR_JPY, fewCandles, nowMillis = 1700002000_000L)
+        val result = SignalAnalyzer.analyze(
+            closedCandles = fewCandles,
+            screenFailureReason = "Screen পড়া যায়নি: chart not found",
+            nowMillis = 1700002000_000L,
+        )
         assertEquals(SignalDirection.WAIT, result.direction)
         assertFalse(result.isLiveData)
+        assertEquals("Screen পড়া যায়নি: chart not found", result.screenFailureReason)
         assertTrue(result.failedReasons.any { it.contains("Live data unavailable") })
     }
 
@@ -40,7 +45,7 @@ class SignalEngineTest {
             )
         }
         val nowMillis = (baseTs + 75 * 60L + 15L) * 1000L
-        val result = SignalAnalyzer.analyze(TradingPair.EUR_JPY, candles, nowMillis = nowMillis)
+        val result = SignalAnalyzer.analyze(candles, nowMillis = nowMillis)
 
         assertEquals(SignalDirection.CALL, result.direction)
         assertTrue(result.isLiveData)
@@ -53,17 +58,17 @@ class SignalEngineTest {
     fun analyze_steadyDowntrend_producesPutUnder90Confidence() {
         val baseTs = 1700000000L
         val candles = (0 until 75).map { i ->
-            val close = 1.3000 - i * 0.0004
+            val close = 162.0 - i * 0.04
             Candle(
                 timestampSec = baseTs + i * 60L,
-                open = close + 0.0002,
-                high = close + 0.0003,
-                low = close - 0.0002,
+                open = close + 0.02,
+                high = close + 0.03,
+                low = close - 0.02,
                 close = close,
             )
         }
         val nowMillis = (baseTs + 75 * 60L + 20L) * 1000L
-        val result = SignalAnalyzer.analyze(TradingPair.GBP_USD, candles, nowMillis = nowMillis)
+        val result = SignalAnalyzer.analyze(candles, nowMillis = nowMillis)
 
         assertEquals(SignalDirection.PUT, result.direction)
         assertTrue(result.isLiveData)
@@ -95,7 +100,7 @@ class SignalEngineTest {
         candles[lastIdx - 1] = candles[lastIdx - 1].copy(close = 160.79, high = 160.81, low = 160.70)
         candles[lastIdx] = candles[lastIdx].copy(close = 160.75, high = 160.78, low = 160.71)
 
-        val result = SignalAnalyzer.analyze(TradingPair.EUR_JPY, candles)
+        val result = SignalAnalyzer.analyze(candles)
         assertEquals(SignalDirection.WAIT, result.direction)
         assertTrue(result.isLiveData)
         assertTrue(result.confidencePercent < 55)
@@ -103,17 +108,19 @@ class SignalEngineTest {
     }
 
     @Test
-    fun screenChart_blankScreen_returnsNullForLiveDataFallback() {
+    fun screenChart_blankScreen_returnsFailureReason() {
         val w = 200
         val h = 200
         val darkBg = 0xFF0D1424.toInt()
         val pixels = IntArray(w * h) { darkBg }
-        val result = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, TradingPair.EUR_JPY)
-        assertNull(result)
+        val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "EUR/JPY")
+        assertTrue(outcome is ScreenChartOutcome.Failure)
+        val failure = outcome as ScreenChartOutcome.Failure
+        assertTrue(failure.reason.contains("chart not found"))
     }
 
     @Test
-    fun screenChart_risingGreenCandlesMidRange_producesScreenCall() {
+    fun screenChart_risingGreenCandlesMidRange_producesScreenCallWithDetectedPair() {
         val w = 260
         val h = 220
         val darkBg = 0xFF0D1424.toInt()
@@ -121,10 +128,9 @@ class SignalEngineTest {
         val red = 0xFFFF3D57.toInt()
         val pixels = IntArray(w * h) { darkBg }
 
-        // First draw an earlier higher candle so current rising candles are not at very top (mid-range)
+        // Earlier higher candle so current rising candles are not at very top (mid-range)
         drawSyntheticCandle(pixels, w, h, xStart = 12, xEnd = 18, topY = 12, bottomY = 48, color = red)
 
-        // Draw 7 rising green candles climbing from bottom toward mid-upper region
         val startXs = listOf(35, 62, 89, 116, 143, 170, 197)
         val centerYs = listOf(180, 165, 148, 130, 112, 95, 78)
         for (i in startXs.indices) {
@@ -141,10 +147,11 @@ class SignalEngineTest {
             )
         }
 
-        val result = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, TradingPair.EUR_JPY)
-        assertNotNull(result)
-        result!!
+        val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "USD/BRL (OTC)")
+        assertTrue(outcome is ScreenChartOutcome.Success)
+        val result = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(AnalysisSource.SCREEN_ANALYSIS, result.source)
+        assertEquals("USD/BRL (OTC)", result.detectedPairLabel)
         assertEquals(SignalDirection.CALL, result.direction)
         assertTrue(result.confidencePercent in 56..82)
         assertTrue(result.detectedCandleSequence?.contains("G") == true)
@@ -159,7 +166,6 @@ class SignalEngineTest {
         val red = 0xFFFF3D57.toInt()
         val pixels = IntArray(w * h) { darkBg }
 
-        // Uptrend into top zone followed by consecutive red rejection candles near top
         val specs = listOf(
             Triple(20, 170, green),
             Triple(50, 140, green),
@@ -173,13 +179,23 @@ class SignalEngineTest {
             drawSyntheticCandle(pixels, w, h, x, x + 7, cy - 15, cy + 15, color)
         }
 
-        val result = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, TradingPair.EUR_USD)
-        assertNotNull(result)
-        result!!
+        val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, PairOcrDetector.UNKNOWN_PAIR_LABEL)
+        assertTrue(outcome is ScreenChartOutcome.Success)
+        val result = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(AnalysisSource.SCREEN_ANALYSIS, result.source)
+        assertEquals(PairOcrDetector.UNKNOWN_PAIR_LABEL, result.detectedPairLabel)
         assertEquals(SignalDirection.PUT, result.direction)
         assertTrue(result.confidencePercent in 56..82)
         assertTrue(result.detectedCandleSequence?.endsWith("R R") == true)
+    }
+
+    @Test
+    fun pairOcr_extractsStandardAndOtcPairsAndReturnsNullWhenUnmatched() {
+        assertEquals("EUR/JPY", PairOcrDetector.extractPairFromOcrText("QUOTEX\nEUR/JPY 89%"))
+        assertEquals("USD/BRL (OTC)", PairOcrDetector.extractPairFromOcrText("USD/BRL (OTC)  92%"))
+        assertEquals("NZD/CAD", PairOcrDetector.extractPairFromOcrText("nzd / cad 1m"))
+        assertNull(PairOcrDetector.extractPairFromOcrText("UTC/GMT 12:30 DEMO BALANCE $10,000"))
+        assertNull(PairOcrDetector.extractPairFromOcrText("No currency pair visible here"))
     }
 
     private fun drawSyntheticCandle(

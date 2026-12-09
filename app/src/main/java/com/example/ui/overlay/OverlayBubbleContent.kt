@@ -1,7 +1,6 @@
 package com.example.ui.overlay
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -17,8 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -44,6 +40,8 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Screenshot
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -55,9 +53,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,11 +66,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.SignalAnalyzer
 import com.example.model.AnalysisSource
 import com.example.model.BubbleScanState
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
-import com.example.model.TradingPair
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.QXSignalBubbleTheme
 import com.example.ui.theme.QxAmber
@@ -98,13 +93,11 @@ import java.util.Locale
 @Composable
 fun OverlayBubbleRoot(
     isExpanded: Boolean,
-    selectedPair: TradingPair,
     scanState: BubbleScanState,
     lastSignal: SignalResult?,
     onBubbleTap: () -> Unit,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
-    onSelectPair: (TradingPair) -> Unit,
     onPredict: () -> Unit,
 ) {
     QXSignalBubbleTheme {
@@ -116,12 +109,10 @@ fun OverlayBubbleRoot(
             )
         } else {
             ExpandedSignalCard(
-                selectedPair = selectedPair,
                 scanState = scanState,
                 lastSignal = lastSignal,
                 onMinimize = onMinimize,
                 onCloseService = onCloseService,
-                onSelectPair = onSelectPair,
                 onPredict = onPredict,
             )
         }
@@ -202,7 +193,7 @@ private fun CollapsedBubbleView(
                         lastSignal?.direction == SignalDirection.CALL -> "CALL"
                         lastSignal?.direction == SignalDirection.PUT -> "PUT"
                         lastSignal?.direction == SignalDirection.WAIT -> "WAIT"
-                        else -> "LIVE"
+                        else -> "OCR"
                     },
                     fontFamily = JetBrainsMonoFontFamily,
                     fontWeight = FontWeight.Bold,
@@ -214,23 +205,18 @@ private fun CollapsedBubbleView(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExpandedSignalCard(
-    selectedPair: TradingPair,
     scanState: BubbleScanState,
     lastSignal: SignalResult?,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
-    onSelectPair: (TradingPair) -> Unit,
     onPredict: () -> Unit,
 ) {
-    var showPairPicker by remember { mutableStateOf(false) }
-
     Surface(
         modifier = Modifier
             .width(300.dp)
-            .heightIn(max = 500.dp)
+            .heightIn(max = 520.dp)
             .testTag("floating_signal_card"),
         shape = RoundedCornerShape(20.dp),
         color = QxNavySurface.copy(alpha = 0.97f),
@@ -263,42 +249,25 @@ private fun ExpandedSignalCard(
                             .background(QxGreen),
                     )
                     Text(
-                        text = "QX",
+                        text = "QX SIGNAL",
                         fontFamily = SpaceGroteskFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
                         color = QxCyan,
                     )
-                    // Compact Pair Selector Pill
                     Surface(
-                        modifier = Modifier
-                            .testTag("overlay_pair_selector")
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = scanState !is BubbleScanState.Scanning) {
-                                showPairPicker = !showPairPicker
-                            },
                         color = QxNavyElevated,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(6.dp),
                         border = BorderStroke(1.dp, QxBorderSubtle),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = selectedPair.displayName,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = QxTextPrimary,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ArrowDropDown,
-                                contentDescription = "Change pair",
-                                tint = QxCyan,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
+                        Text(
+                            text = "CHART OCR",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            color = QxTextSecondary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        )
                     }
                 }
 
@@ -334,54 +303,6 @@ private fun ExpandedSignalCard(
 
             HorizontalDivider(color = QxBorderSubtle, thickness = 1.dp)
 
-            // Expandable inline pair picker inside overlay card
-            AnimatedVisibility(visible = showPairPicker && scanState !is BubbleScanState.Scanning) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(QxNavyDeep.copy(alpha = 0.7f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = "SELECT PAIR",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = QxTextSecondary,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        TradingPair.entries.forEach { pair ->
-                            val isSelected = pair == selectedPair
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        onSelectPair(pair)
-                                        showPairPicker = false
-                                    },
-                                color = if (isSelected) QxCyan.copy(alpha = 0.18f) else QxNavyCard,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) QxCyan else QxBorderSubtle,
-                                ),
-                                shape = RoundedCornerShape(8.dp),
-                            ) {
-                                Text(
-                                    text = pair.displayName,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    fontSize = 11.sp,
-                                    color = if (isSelected) QxCyan else QxTextSecondary,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             // Main scrollable card body
             Column(
                 modifier = Modifier
@@ -396,17 +317,12 @@ private fun ExpandedSignalCard(
                     when (state) {
                         is BubbleScanState.Idle -> {
                             OverlayIdleView(
-                                pair = selectedPair,
-                                previousSignal = lastSignal?.takeIf { it.pair == selectedPair },
-                                onPredict = {
-                                    showPairPicker = false
-                                    onPredict()
-                                },
+                                previousSignal = lastSignal,
+                                onPredict = onPredict,
                             )
                         }
                         is BubbleScanState.Scanning -> {
                             OverlayScanningView(
-                                pair = state.pair,
                                 stepIndex = state.stepIndex,
                                 isScreenMode = state.isScreenMode,
                             )
@@ -414,10 +330,7 @@ private fun ExpandedSignalCard(
                         is BubbleScanState.Result -> {
                             OverlayResultView(
                                 signal = state.signal,
-                                onScanAgain = {
-                                    showPairPicker = false
-                                    onPredict()
-                                },
+                                onScanAgain = onPredict,
                             )
                         }
                     }
@@ -429,7 +342,6 @@ private fun ExpandedSignalCard(
 
 @Composable
 private fun OverlayIdleView(
-    pair: TradingPair,
     previousSignal: SignalResult?,
     onPredict: () -> Unit,
 ) {
@@ -442,16 +354,16 @@ private fun OverlayIdleView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = pair.displayName,
+                    text = "Screen Chart Scanner",
                     fontFamily = SpaceGroteskFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp,
+                    fontSize = 18.sp,
                     color = QxTextPrimary,
                 )
                 Text(
-                    text = "1m Closed Candles • EMA + RSI + S/R",
+                    text = "Auto-detects pair + candles on Quotex",
                     style = MaterialTheme.typography.bodyMedium,
                     fontSize = 11.sp,
                     color = QxTextSecondary,
@@ -459,16 +371,14 @@ private fun OverlayIdleView(
             }
             Surface(
                 color = QxCyan.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(6.dp),
+                shape = RoundedCornerShape(8.dp),
                 border = BorderStroke(1.dp, QxCyan.copy(alpha = 0.4f)),
             ) {
-                Text(
-                    text = "1M",
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    color = QxCyan,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                Icon(
+                    imageVector = Icons.Rounded.Screenshot,
+                    contentDescription = null,
+                    tint = QxCyan,
+                    modifier = Modifier.padding(6.dp).size(18.dp),
                 )
             }
         }
@@ -487,10 +397,15 @@ private fun OverlayIdleView(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Last scan (${formatTimeHms(previousSignal.signalTimeMillis)})",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = previousSignal.detectedPairLabel,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp,
                         color = QxTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = if (previousSignal.source != AnalysisSource.UNAVAILABLE) {
                             "${previousSignal.direction.name} ${previousSignal.confidencePercent}%"
@@ -555,7 +470,6 @@ private fun OverlayIdleView(
 
 @Composable
 private fun OverlayScanningView(
-    pair: TradingPair,
     stepIndex: Int,
     isScreenMode: Boolean,
 ) {
@@ -580,11 +494,11 @@ private fun OverlayScanningView(
     )
 
     val stepLabel = when {
-        isScreenMode && stepIndex == 0 -> "Detecting green/red chart candles..."
-        isScreenMode && stepIndex == 1 -> "Clustering candle columns & trend..."
-        isScreenMode -> "Evaluating zone & screen signal..."
-        stepIndex == 0 -> "Checking screen chart & live feed..."
-        stepIndex == 1 -> "Fetching live 1m candles (${pair.yahooSymbol})..."
+        isScreenMode && stepIndex == 0 -> "Reading pair name on screen via OCR..."
+        isScreenMode && stepIndex == 1 -> "Detecting green/red chart candles..."
+        isScreenMode -> "Evaluating trend, zone & screen signal..."
+        stepIndex == 0 -> "Checking screen chart capture..."
+        stepIndex == 1 -> "Fetching fallback live candles (EURJPY=X)..."
         else -> "Computing EMA 9/20/50, RSI(14) & S/R..."
     }
 
@@ -627,7 +541,7 @@ private fun OverlayScanningView(
                 )
             }
             Text(
-                text = pair.displayName.take(3),
+                text = if (isScreenMode) "OCR" else "QX",
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
@@ -644,7 +558,6 @@ private fun OverlayScanningView(
             color = QxCyan,
         )
 
-        // Neon animated laser progress track
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -685,7 +598,6 @@ private fun OverlayResultView(
             .testTag("overlay_result_view"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Source badge + last candle / chart zone summary
         val badgeColor = when (signal.source) {
             AnalysisSource.SCREEN_ANALYSIS -> QxCyan
             AnalysisSource.LIVE_DATA -> QxGreen
@@ -731,7 +643,7 @@ private fun OverlayResultView(
 
             if (signal.lastCandleTimeSec != null && signal.lastCandlePrice != null) {
                 Text(
-                    text = "${formatTimeHm(signal.lastCandleTimeSec * 1000L)} • ${signal.pair.formatPrice(signal.lastCandlePrice)}",
+                    text = "${formatTimeHm(signal.lastCandleTimeSec * 1000L)} • ${SignalAnalyzer.formatPrice(signal.lastCandlePrice)}",
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 10.sp,
                     color = QxTextSecondary,
@@ -743,6 +655,59 @@ private fun OverlayResultView(
                     fontSize = 10.sp,
                     color = QxTextSecondary,
                 )
+            }
+        }
+
+        // Detected Pair Pill (always explicitly shown)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("detected_pair_banner"),
+            shape = RoundedCornerShape(10.dp),
+            color = QxNavyCard,
+            border = BorderStroke(1.dp, QxCyan.copy(alpha = 0.35f)),
+        ) {
+            Text(
+                text = "PAIR: ${signal.detectedPairLabel}",
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                color = if (signal.detectedPairLabel.startsWith("Unknown")) QxAmber else QxTextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            )
+        }
+
+        // Explicit screen failure banner when falling back to live data
+        signal.screenFailureReason?.let { failureReason ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("screen_failure_banner"),
+                shape = RoundedCornerShape(10.dp),
+                color = QxAmber.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, QxAmber.copy(alpha = 0.55f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = QxAmber,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = failureReason,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = QxAmber,
+                    )
+                }
             }
         }
 
@@ -763,6 +728,7 @@ private fun OverlayResultView(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Box(
                         modifier = Modifier
@@ -792,10 +758,12 @@ private fun OverlayResultView(
                             modifier = Modifier.testTag("signal_direction_text"),
                         )
                         Text(
-                            text = signal.pair.displayName,
+                            text = signal.detectedPairLabel,
                             fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             color = QxTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -895,10 +863,10 @@ private fun OverlayResultView(
             }
         }
 
-        // Indicator telemetry row if available
+        // Indicator telemetry row if live fallback was used
         signal.indicators?.let { ind ->
             Text(
-                text = "EMA9 ${signal.pair.formatPrice(ind.ema9)}  •  EMA20 ${signal.pair.formatPrice(ind.ema20)}  •  RSI ${String.format(Locale.US, "%.1f", ind.rsi14)}",
+                text = "EMA9 ${SignalAnalyzer.formatPrice(ind.ema9)}  •  EMA20 ${SignalAnalyzer.formatPrice(ind.ema20)}  •  RSI ${String.format(Locale.US, "%.1f", ind.rsi14)}",
                 fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 10.sp,
                 color = QxTextMuted,
@@ -940,7 +908,6 @@ private fun OverlayResultView(
             }
         }
 
-        // Scan again button
         OutlinedButton(
             onClick = onScanAgain,
             modifier = Modifier

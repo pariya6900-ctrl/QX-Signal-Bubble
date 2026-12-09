@@ -47,7 +47,6 @@ class MainActivity : ComponentActivity() {
             val context = LocalContext.current
             val lifecycleOwner = LocalLifecycleOwner.current
 
-            val selectedPair by viewModel.selectedPair.collectAsStateWithLifecycle()
             val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
             val permissions by viewModel.permissions.collectAsStateWithLifecycle()
             val screenConsentStatus by viewModel.screenConsentStatus.collectAsStateWithLifecycle()
@@ -121,12 +120,10 @@ class MainActivity : ComponentActivity() {
 
             QXSignalBubbleTheme {
                 MainScreen(
-                    selectedPair = selectedPair,
                     isServiceRunning = isServiceRunning,
                     permissions = permissions,
                     screenConsentStatus = screenConsentStatus,
                     lastSignal = lastSignal,
-                    onSelectPair = { pair -> viewModel.selectPair(pair) },
                     onStartBubbleClick = {
                         if (!Settings.canDrawOverlays(context)) {
                             viewModel.setOverlayPromptMessage(
