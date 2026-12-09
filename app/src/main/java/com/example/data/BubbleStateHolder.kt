@@ -103,9 +103,13 @@ object BubbleStateHolder {
 
                     val analysisDeferred = async(Dispatchers.Default) {
                         try {
-                            val pairLabel = PairOcrDetector.detectPairLabel(capturedBitmap)
-                            val chartOutcome = ScreenChartAnalyzer.analyzeBitmap(capturedBitmap, pairLabel)
-                            pairLabel to chartOutcome
+                            val ocrResult = PairOcrDetector.detectPairAndAxis(capturedBitmap)
+                            val chartOutcome = ScreenChartAnalyzer.analyzeBitmap(
+                                bitmap = capturedBitmap,
+                                detectedPairLabel = ocrResult.pairLabel,
+                                hasRoundNumberLevel = ocrResult.hasRoundNumberLevel,
+                            )
+                            ocrResult.pairLabel to chartOutcome
                         } finally {
                             if (!capturedBitmap.isRecycled) {
                                 capturedBitmap.recycle()

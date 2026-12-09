@@ -689,6 +689,76 @@ private fun OverlayResultView(
             )
         }
 
+        // Matched Pattern Banner (always explicitly shown for screen analysis)
+        val patternName = signal.matchedPatternName ?: if (signal.source == AnalysisSource.SCREEN_ANALYSIS) "None matched" else null
+        if (patternName != null) {
+            val isMatched = patternName != "None matched"
+            val patternColor = if (isMatched) QxCyan else QxTextSecondary
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("matched_pattern_banner"),
+                shape = RoundedCornerShape(10.dp),
+                color = if (isMatched) QxCyan.copy(alpha = 0.12f) else QxNavyCard,
+                border = BorderStroke(1.dp, if (isMatched) QxCyan.copy(alpha = 0.5f) else QxBorderSubtle),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isMatched) Icons.Rounded.Bolt else Icons.Rounded.HourglassEmpty,
+                        contentDescription = null,
+                        tint = patternColor,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = "PATTERN: $patternName",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = patternColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // Proximity Warning Banner (e.g. Near resistance / Near support)
+        signal.proximityWarning?.let { warningText ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("proximity_warning_banner"),
+                shape = RoundedCornerShape(10.dp),
+                color = QxAmber.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, QxAmber.copy(alpha = 0.65f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = QxAmber,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = warningText,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = QxAmber,
+                    )
+                }
+            }
+        }
+
         // Explicit screen failure banner when falling back to live data
         signal.screenFailureReason?.let { failureReason ->
             Surface(

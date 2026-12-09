@@ -50,15 +50,17 @@ object PairOcrDetector {
         val score: Int,
     )
 
-    /**
-     * Runs ML Kit Text Recognition on the WHOLE captured frame and a 2x-upscaled bottom-left crop
-     * (where Quotex places the asset selector button above the Buy/Sell execution buttons).
-     * Prefers candidates detected in the bottom-left region when multiple exist.
-     */
-    suspend fun detectPairLabel(fullFrame: Bitmap): String {
+    data class PairDetectionResult(
+        val pairLabel: String,
+        val hasRoundNumberLevel: Boolean,
+    )
+
+    suspend fun detectPairLabel(fullFrame: Bitmap): String = detectPairAndAxis(fullFrame).pairLabel
+
+    suspend fun detectPairAndAxis(fullFrame: Bitmap): PairDetectionResult {
         val width = fullFrame.width
         val height = fullFrame.height
-        if (width < 40 || height < 40) return UNKNOWN_PAIR_LABEL
+        if (width < 40 || height < 40) return PairDetectionResult(UNKNOWN_PAIR_LABEL, false)
 
         return try {
             withTimeoutOrNull(2800L) {
@@ -136,11 +138,21 @@ object PairOcrDetector {
                     }
 
                     val bestMatch = candidates.maxByOrNull { it.score }
-                    bestMatch?.pairLabel ?: UNKNOWN_PAIR_LABEL
+                    val pair = bestMatch?.pairLabel ?: UNKNOWN_PAIR_LABEL
+
+                    // Detect if axis/price text ends with 00 (e.g. 160.00, 1.0800, 155.000)
+                    val roundRegex = Regex("""\b\d+[\.,]\d*00\b""")
+                    val hasRound = wholeTextResult?.text?.let { roundRegex.containsMatchIn(it) } == true ||
+                        blTextResult?.text?.let { roundRegex.containsMatchIn(it) } == true
+
+                    PairDetectionResult(
+                        pairLabel = pair,
+                        hasRoundNumberLevel = hasRound,
+                    )
                 }
-            } ?: UNKNOWN_PAIR_LABEL
+            } ?: PairDetectionResult(UNKNOWN_PAIR_LABEL, false)
         } catch (_: Exception) {
-            UNKNOWN_PAIR_LABEL
+            PairDetectionResult(UNKNOWN_PAIR_LABEL, false)
         }
     }
 

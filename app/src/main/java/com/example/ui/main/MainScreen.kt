@@ -34,7 +34,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
@@ -186,7 +186,7 @@ private fun HeaderSection(isServiceRunning: Boolean) {
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.ShowChart,
+                    imageVector = Icons.AutoMirrored.Rounded.ShowChart,
                     contentDescription = null,
                     tint = QxCyan,
                     modifier = Modifier.size(28.dp),
@@ -717,6 +717,26 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                 Text(
                     text = reason,
                     fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = QxAmber,
+                )
+            }
+
+            signal.matchedPatternName?.let { pattern ->
+                Text(
+                    text = "Pattern: $pattern",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = if (pattern != "None matched") QxCyan else QxTextSecondary,
+                )
+            }
+
+            signal.proximityWarning?.let { warning ->
+                Text(
+                    text = "Warning: $warning",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Medium,
                     fontSize = 11.sp,
                     color = QxAmber,
                 )

@@ -50,6 +50,8 @@ data class SignalResult(
     val detectedCandleSequence: String? = null,
     val chartZoneSummary: String? = null,
     val screenFailureReason: String? = null,
+    val matchedPatternName: String? = null,
+    val proximityWarning: String? = null,
 )
 
 sealed interface BubbleScanState {

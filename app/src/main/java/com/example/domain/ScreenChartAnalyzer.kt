@@ -56,6 +56,7 @@ object ScreenChartAnalyzer {
     fun analyzeBitmap(
         bitmap: Bitmap,
         detectedPairLabel: String,
+        hasRoundNumberLevel: Boolean = false,
         nowMillis: Long = System.currentTimeMillis(),
     ): ScreenChartOutcome {
         val w = bitmap.width
@@ -78,7 +79,7 @@ object ScreenChartAnalyzer {
 
         val pixels = IntArray(cropW * cropH)
         bitmap.getPixels(pixels, 0, cropW, leftX, topY, cropW, cropH)
-        return analyzeCroppedPixels(pixels, cropW, cropH, detectedPairLabel, nowMillis)
+        return analyzeCroppedPixels(pixels, cropW, cropH, detectedPairLabel, hasRoundNumberLevel, nowMillis)
     }
 
     fun analyzeCroppedPixels(
@@ -86,6 +87,7 @@ object ScreenChartAnalyzer {
         cropW: Int,
         cropH: Int,
         detectedPairLabel: String,
+        hasRoundNumberLevel: Boolean = false,
         nowMillis: Long = System.currentTimeMillis(),
     ): ScreenChartOutcome {
         if (pixels.size < cropW * cropH || cropW < 20 || cropH < 20) {
@@ -172,10 +174,22 @@ object ScreenChartAnalyzer {
             )
         }
 
-        val recent = clusters.takeLast(10)
+        val recent = clusters.takeLast(12)
         val sequence = recent.joinToString(" ") { it.color.shortCode }
         val trend = computeTrend(recent)
         val zoneInfo = computeZone(clusters, recent.last())
+
+        val isOtc = detectedPairLabel.contains("OTC", ignoreCase = true)
+        val richCandles = CandlePatternEngine.buildRichCandles(recent)
+        val patternContext = CandlePatternEngine.buildContext(
+            candles = richCandles,
+            trend = trend,
+            zone = zoneInfo.first,
+            posFromTop = zoneInfo.second,
+            isOtc = isOtc,
+            hasRoundNumberLevel = hasRoundNumberLevel,
+        )
+        val patternMatch = CandlePatternEngine.matchPatterns(patternContext)
 
         val signal = buildScreenSignal(
             detectedPairLabel = detectedPairLabel,
@@ -184,6 +198,8 @@ object ScreenChartAnalyzer {
             trend = trend,
             zone = zoneInfo.first,
             posFromTop = zoneInfo.second,
+            patternMatch = patternMatch,
+            patternContext = patternContext,
             nowMillis = nowMillis,
         )
         return ScreenChartOutcome.Success(signal)
@@ -290,10 +306,41 @@ object ScreenChartAnalyzer {
         trend: ChartTrend,
         zone: ChartZone,
         posFromTop: Double,
+        patternMatch: PatternMatchResult?,
+        patternContext: ChartContext,
         nowMillis: Long,
     ): SignalResult {
         val enterAt = SignalAnalyzer.nextMinuteOpenMillis(nowMillis)
         val endsAt = enterAt + 60_000L
+        val zoneSummary = "${trend.label} • ${zone.label}"
+
+        if (patternMatch != null) {
+            val reasons = mutableListOf<String>()
+            reasons += patternMatch.reason
+            reasons += zoneSummary
+            val failedReasons = mutableListOf<String>()
+            if (patternMatch.conflictReason != null) {
+                failedReasons += patternMatch.conflictReason
+            }
+            return SignalResult(
+                detectedPairLabel = detectedPairLabel,
+                direction = patternMatch.direction,
+                confidencePercent = patternMatch.confidence,
+                signalTimeMillis = nowMillis,
+                enterAtMillis = enterAt,
+                endsAtMillis = endsAt,
+                isLiveData = false,
+                lastCandleTimeSec = null,
+                lastCandlePrice = null,
+                reasons = reasons,
+                failedReasons = failedReasons,
+                source = AnalysisSource.SCREEN_ANALYSIS,
+                detectedCandleSequence = sequence,
+                chartZoneSummary = zoneSummary,
+                matchedPatternName = patternMatch.patternName,
+                proximityWarning = patternMatch.proximityWarning,
+            )
+        }
 
         val last = recent.last()
         val prev = recent[recent.lastIndex - 1]
@@ -303,8 +350,6 @@ object ScreenChartAnalyzer {
         val hasLowerRejection = last.lowerWick > last.bodyHeight * 0.75
         val lastTwoGreen = last.color == CandleColor.GREEN && prev.color == CandleColor.GREEN
         val lastTwoRed = last.color == CandleColor.RED && prev.color == CandleColor.RED
-
-        val zoneSummary = "${trend.label} • ${zone.label}"
 
         val bullishTrendCall = trend == ChartTrend.RISING &&
             last.color == CandleColor.GREEN &&
@@ -340,6 +385,11 @@ object ScreenChartAnalyzer {
                 reasons += "Healthy green candle body vs recent average"
             }
             val finalConf = conf.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
+            val proximityWarning = CandlePatternEngine.evaluateProximityWarning(
+                direction = SignalDirection.CALL,
+                isNearResistance = patternContext.isNearResistance,
+                isNearSupport = patternContext.isNearSupport,
+            )
             return SignalResult(
                 detectedPairLabel = detectedPairLabel,
                 direction = SignalDirection.CALL,
@@ -359,6 +409,8 @@ object ScreenChartAnalyzer {
                 source = AnalysisSource.SCREEN_ANALYSIS,
                 detectedCandleSequence = sequence,
                 chartZoneSummary = zoneSummary,
+                matchedPatternName = "None matched",
+                proximityWarning = proximityWarning,
             )
         }
 
@@ -396,6 +448,11 @@ object ScreenChartAnalyzer {
                 reasons += "Strong red candle body vs recent average"
             }
             val finalConf = conf.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
+            val proximityWarning = CandlePatternEngine.evaluateProximityWarning(
+                direction = SignalDirection.PUT,
+                isNearResistance = patternContext.isNearResistance,
+                isNearSupport = patternContext.isNearSupport,
+            )
             return SignalResult(
                 detectedPairLabel = detectedPairLabel,
                 direction = SignalDirection.PUT,
@@ -415,6 +472,8 @@ object ScreenChartAnalyzer {
                 source = AnalysisSource.SCREEN_ANALYSIS,
                 detectedCandleSequence = sequence,
                 chartZoneSummary = zoneSummary,
+                matchedPatternName = "None matched",
+                proximityWarning = proximityWarning,
             )
         }
 
@@ -459,6 +518,8 @@ object ScreenChartAnalyzer {
             source = AnalysisSource.SCREEN_ANALYSIS,
             detectedCandleSequence = sequence,
             chartZoneSummary = zoneSummary,
+            matchedPatternName = "None matched",
+            proximityWarning = null,
         )
     }
 
