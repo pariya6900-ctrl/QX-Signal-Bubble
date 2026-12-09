@@ -2,88 +2,235 @@ package com.example.domain
 
 import android.graphics.Bitmap
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 object PairOcrDetector {
-    const val UNKNOWN_PAIR_LABEL = "Unknown (screen থেকে পড়া যায়নি)"
+    const val UNKNOWN_PAIR_LABEL = "Unknown"
 
-    private val PAIR_REGEX = Regex(
-        """\b([A-Z]{3})\s*/\s*([A-Z]{3})(?:\s*\(?\s*(OTC)\s*\)?)?\b""",
+    private val PAIR_SLASH_REGEX = Regex(
+        """\b([A-Za-z]{3})\s*[/|\-]\s*([A-Za-z]{3})(?:\s*\(?\s*(OTC)\s*\)?)?\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val PAIR_SPACE_REGEX = Regex(
+        """\b([A-Za-z]{3})\s+([A-Za-z]{3})(?:\s*\(?\s*(OTC)\s*\)?)?\b""",
         RegexOption.IGNORE_CASE,
     )
 
     private val NON_PAIR_TOKENS = setOf(
         "UTC", "GMT", "MIN", "SEC", "MAX", "AVG", "EMA", "RSI", "BUY", "PUT",
+        "THE", "AND", "FOR", "NOT", "YES", "ALL", "CALL", "HIGH", "LOW", "OPEN",
+        "DEMO", "REAL", "LIVE", "TIME", "DATE", "USER", "PAGE", "MENU", "TOP",
+        "NEW", "ONE", "TWO", "BAR", "RUN", "OFF", "SET",
+    )
+
+    private val KNOWN_CURRENCIES = setOf(
+        "EUR", "USD", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD",
+        "BRL", "INR", "IDR", "MXN", "TRY", "ZAR", "SGD", "HKD",
+        "CNH", "CNY", "SEK", "NOK", "KRW", "PLN", "AED", "EGP",
+        "PHP", "VND", "THB", "ARS", "NGN", "BDT", "PKR", "COP",
+        "CLP", "PEN", "ILS", "RUB", "KZT",
     )
 
     private val recognizer by lazy {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
 
+    data class ScoredCandidate(
+        val pairLabel: String,
+        val isBottomLeft: Boolean,
+        val isTop: Boolean,
+        val score: Int,
+    )
+
     /**
-     * Crops the top ~25% of the captured chart screenshot, upscales 2x for crisp small-font OCR,
-     * and runs ML Kit's bundled Latin TextRecognizer offline.
-     * Returns matched pair (e.g. "EUR/JPY", "USD/BRL (OTC)") or UNKNOWN_PAIR_LABEL.
+     * Runs ML Kit Text Recognition on the WHOLE captured frame and a 2x-upscaled bottom-left crop
+     * (where Quotex places the asset selector button above the Buy/Sell execution buttons).
+     * Prefers candidates detected in the bottom-left region when multiple exist.
      */
     suspend fun detectPairLabel(fullFrame: Bitmap): String {
-        val topHeight = (fullFrame.height * 0.26f).toInt().coerceIn(1, fullFrame.height)
-        val width = fullFrame.width.coerceAtLeast(1)
+        val width = fullFrame.width
+        val height = fullFrame.height
+        if (width < 40 || height < 40) return UNKNOWN_PAIR_LABEL
 
-        var topCrop: Bitmap? = null
-        var upscaled: Bitmap? = null
         return try {
-            topCrop = Bitmap.createBitmap(fullFrame, 0, 0, width, topHeight)
-            upscaled = Bitmap.createScaledBitmap(topCrop, width * 2, topHeight * 2, true)
-            val inputImage = InputImage.fromBitmap(upscaled, 0)
+            withTimeoutOrNull(2800L) {
+                coroutineScope {
+                    // Task 1: Whole Frame OCR
+                    val wholeFrameJob = async {
+                        val inputImage = InputImage.fromBitmap(fullFrame, 0)
+                        recognizeTextSafe(inputImage)
+                    }
 
-            val recognizedText = withTimeoutOrNull(2500L) {
-                suspendCancellableCoroutine<String?> { cont ->
-                    recognizer.process(inputImage)
-                        .addOnSuccessListener { result ->
-                            if (cont.isActive) cont.resume(result.text)
+                    // Task 2: Dedicated Bottom-Left Crop (upscaled 2x for crisp small font & flag handling)
+                    val bottomLeftJob = async {
+                        val cropX = 0
+                        val cropY = (height * 0.44f).toInt().coerceIn(0, height - 1)
+                        val cropW = (width * 0.68f).toInt().coerceIn(1, width)
+                        val cropH = (height * 0.50f).toInt().coerceIn(1, height - cropY)
+
+                        var blCrop: Bitmap? = null
+                        var blScaled: Bitmap? = null
+                        try {
+                            blCrop = Bitmap.createBitmap(fullFrame, cropX, cropY, cropW, cropH)
+                            blScaled = Bitmap.createScaledBitmap(blCrop, cropW * 2, cropH * 2, true)
+                            val blInput = InputImage.fromBitmap(blScaled, 0)
+                            recognizeTextSafe(blInput)
+                        } catch (_: Exception) {
+                            null
+                        } finally {
+                            if (blScaled != null && blScaled != blCrop && !blScaled.isRecycled) {
+                                blScaled.recycle()
+                            }
+                            if (blCrop != null && !blCrop.isRecycled) {
+                                blCrop.recycle()
+                            }
                         }
-                        .addOnFailureListener {
-                            if (cont.isActive) cont.resume(null)
+                    }
+
+                    val wholeTextResult = wholeFrameJob.await()
+                    val blTextResult = bottomLeftJob.await()
+
+                    val candidates = mutableListOf<ScoredCandidate>()
+
+                    // Process Whole Frame Lines with geometric bounding box weighting
+                    if (wholeTextResult != null) {
+                        for (block in wholeTextResult.textBlocks) {
+                            for (line in block.lines) {
+                                val box = line.boundingBox
+                                val isBottomLeft = box != null &&
+                                    box.left < width * 0.65f &&
+                                    box.bottom > height * 0.45f &&
+                                    box.top < height * 0.96f
+                                val isTop = box != null && box.top < height * 0.35f
+                                extractCandidateList(line.text, isBottomLeft, isTop).forEach {
+                                    candidates += it
+                                }
+                            }
                         }
+                        // Also inspect full recognized text
+                        extractCandidateList(wholeTextResult.text, isBottomLeft = false, isTop = false).forEach {
+                            candidates += it
+                        }
+                    }
+
+                    // Process Bottom-Left Crop Results (high priority)
+                    if (blTextResult != null) {
+                        for (block in blTextResult.textBlocks) {
+                            for (line in block.lines) {
+                                extractCandidateList(line.text, isBottomLeft = true, isTop = false).forEach {
+                                    candidates += it
+                                }
+                            }
+                        }
+                        extractCandidateList(blTextResult.text, isBottomLeft = true, isTop = false).forEach {
+                            candidates += it
+                        }
+                    }
+
+                    val bestMatch = candidates.maxByOrNull { it.score }
+                    bestMatch?.pairLabel ?: UNKNOWN_PAIR_LABEL
                 }
-            }
-
-            extractPairFromOcrText(recognizedText.orEmpty()) ?: UNKNOWN_PAIR_LABEL
+            } ?: UNKNOWN_PAIR_LABEL
         } catch (_: Exception) {
             UNKNOWN_PAIR_LABEL
-        } finally {
-            if (upscaled != null && upscaled != topCrop && !upscaled.isRecycled) {
-                upscaled.recycle()
-            }
-            if (topCrop != null && !topCrop.isRecycled) {
-                topCrop.recycle()
-            }
         }
     }
 
-    fun extractPairFromOcrText(rawText: String): String? {
-        if (rawText.isBlank()) return null
+    private suspend fun recognizeTextSafe(image: InputImage): Text? =
+        suspendCancellableCoroutine { cont ->
+            recognizer.process(image)
+                .addOnSuccessListener { result ->
+                    if (cont.isActive) cont.resume(result)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(null)
+                }
+        }
 
-        // Check line by line first, then full text
-        val candidates = rawText.lines() + rawText
-        for (chunk in candidates) {
-            val matches = PAIR_REGEX.findAll(chunk)
-            for (match in matches) {
+    fun extractCandidateList(rawText: String, isBottomLeft: Boolean, isTop: Boolean): List<ScoredCandidate> {
+        if (rawText.isBlank()) return emptyList()
+        val results = mutableListOf<ScoredCandidate>()
+
+        val candidateLines = rawText.lines() + rawText
+        for (chunk in candidateLines) {
+            // Check slash/pipe/dash regex first
+            PAIR_SLASH_REGEX.findAll(chunk).forEach { match ->
                 val base = match.groupValues[1].uppercase()
                 val quote = match.groupValues[2].uppercase()
-                if (base in NON_PAIR_TOKENS || quote in NON_PAIR_TOKENS) continue
-                val otcGroup = match.groupValues[3]
-                return if (otcGroup.isNotBlank()) {
-                    "$base/$quote (OTC)"
-                } else {
-                    "$base/$quote"
+                val isOtc = match.groupValues[3].isNotBlank() || chunk.contains("(OTC)", ignoreCase = true)
+                if (isValidCurrencyCode(base) && isValidCurrencyCode(quote) &&
+                    (base in KNOWN_CURRENCIES || quote in KNOWN_CURRENCIES || isOtc)
+                ) {
+                    val label = if (isOtc) "$base/$quote (OTC)" else "$base/$quote"
+                    results += ScoredCandidate(
+                        pairLabel = label,
+                        isBottomLeft = isBottomLeft,
+                        isTop = isTop,
+                        score = calculateScore(label, isBottomLeft, isTop, isOtc, base, quote),
+                    )
+                }
+            }
+
+            // Check space-separated regex (e.g. "EUR JPY (OTC)")
+            PAIR_SPACE_REGEX.findAll(chunk).forEach { match ->
+                val base = match.groupValues[1].uppercase()
+                val quote = match.groupValues[2].uppercase()
+                val isOtc = match.groupValues[3].isNotBlank() || chunk.contains("(OTC)", ignoreCase = true)
+                // Require known currency or OTC confirmation for space-separated pairs to avoid normal words
+                if (isValidCurrencyCode(base) && isValidCurrencyCode(quote) &&
+                    (isOtc || (base in KNOWN_CURRENCIES && quote in KNOWN_CURRENCIES))
+                ) {
+                    val label = if (isOtc) "$base/$quote (OTC)" else "$base/$quote"
+                    results += ScoredCandidate(
+                        pairLabel = label,
+                        isBottomLeft = isBottomLeft,
+                        isTop = isTop,
+                        score = calculateScore(label, isBottomLeft, isTop, isOtc, base, quote),
+                    )
                 }
             }
         }
-        return null
+        return results
+    }
+
+    private fun calculateScore(
+        label: String,
+        isBottomLeft: Boolean,
+        isTop: Boolean,
+        isOtc: Boolean,
+        base: String,
+        quote: String,
+    ): Int {
+        var s = 0
+        if (isBottomLeft) s += 100
+        else if (isTop) s += 50
+        else s += 20
+
+        if (base in KNOWN_CURRENCIES && quote in KNOWN_CURRENCIES) s += 30
+        if (isOtc) s += 15
+        if (label.contains("/")) s += 10
+        return s
+    }
+
+    private fun isValidCurrencyCode(token: String): Boolean {
+        if (token.length != 3) return false
+        if (token in NON_PAIR_TOKENS) return false
+        return token.all { it in 'A'..'Z' }
+    }
+
+    /**
+     * Direct string extractor for unit testing and simple string matching.
+     */
+    fun extractPairFromOcrText(rawText: String): String? {
+        val candidates = extractCandidateList(rawText, isBottomLeft = false, isTop = false)
+        return candidates.maxByOrNull { it.score }?.pairLabel
     }
 }

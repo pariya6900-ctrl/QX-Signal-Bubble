@@ -22,12 +22,12 @@ class SignalEngineTest {
         }
         val result = SignalAnalyzer.analyze(
             closedCandles = fewCandles,
-            screenFailureReason = "Screen পড়া যায়নি: chart not found",
+            screenFailureReason = "Screen capture unavailable: permission denied",
             nowMillis = 1700002000_000L,
         )
         assertEquals(SignalDirection.WAIT, result.direction)
         assertFalse(result.isLiveData)
-        assertEquals("Screen পড়া যায়নি: chart not found", result.screenFailureReason)
+        assertEquals("Screen capture unavailable: permission denied", result.screenFailureReason)
         assertTrue(result.failedReasons.any { it.contains("Live data unavailable") })
     }
 
@@ -108,15 +108,15 @@ class SignalEngineTest {
     }
 
     @Test
-    fun screenChart_blankScreen_returnsFailureReason() {
+    fun screenChart_blankScreen_returnsNoChart() {
         val w = 200
         val h = 200
         val darkBg = 0xFF0D1424.toInt()
         val pixels = IntArray(w * h) { darkBg }
         val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "EUR/JPY")
-        assertTrue(outcome is ScreenChartOutcome.Failure)
-        val failure = outcome as ScreenChartOutcome.Failure
-        assertTrue(failure.reason.contains("chart not found"))
+        assertTrue(outcome is ScreenChartOutcome.NoChart)
+        val noChart = outcome as ScreenChartOutcome.NoChart
+        assertTrue(noChart.reason.contains("No chart candle pixels"))
     }
 
     @Test
@@ -183,19 +183,35 @@ class SignalEngineTest {
         assertTrue(outcome is ScreenChartOutcome.Success)
         val result = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(AnalysisSource.SCREEN_ANALYSIS, result.source)
-        assertEquals(PairOcrDetector.UNKNOWN_PAIR_LABEL, result.detectedPairLabel)
+        assertEquals("Unknown", result.detectedPairLabel)
         assertEquals(SignalDirection.PUT, result.direction)
         assertTrue(result.confidencePercent in 56..82)
         assertTrue(result.detectedCandleSequence?.endsWith("R R") == true)
     }
 
     @Test
-    fun pairOcr_extractsStandardAndOtcPairsAndReturnsNullWhenUnmatched() {
+    fun pairOcr_extractsStandardAndOtcPairsAndToleratesFlagsAndSpacing() {
         assertEquals("EUR/JPY", PairOcrDetector.extractPairFromOcrText("QUOTEX\nEUR/JPY 89%"))
         assertEquals("USD/BRL (OTC)", PairOcrDetector.extractPairFromOcrText("USD/BRL (OTC)  92%"))
         assertEquals("NZD/CAD", PairOcrDetector.extractPairFromOcrText("nzd / cad 1m"))
+        assertEquals("EUR/JPY", PairOcrDetector.extractPairFromOcrText("EUR | JPY 89%"))
+        assertEquals("GBP/JPY (OTC)", PairOcrDetector.extractPairFromOcrText("GBP - JPY (OTC)"))
+        assertEquals("USD/BRL (OTC)", PairOcrDetector.extractPairFromOcrText("USD BRL (OTC)"))
+        assertEquals("EUR/JPY", PairOcrDetector.extractPairFromOcrText("EUR JPY"))
+        assertEquals("EUR/JPY", PairOcrDetector.extractPairFromOcrText("🇪🇺🇯🇵 EUR/JPY 89%"))
         assertNull(PairOcrDetector.extractPairFromOcrText("UTC/GMT 12:30 DEMO BALANCE $10,000"))
         assertNull(PairOcrDetector.extractPairFromOcrText("No currency pair visible here"))
+    }
+
+    @Test
+    fun pairOcr_prefersBottomLeftCandidateOverTop() {
+        val topCandidates = PairOcrDetector.extractCandidateList("EUR/USD", isBottomLeft = false, isTop = true)
+        val blCandidates = PairOcrDetector.extractCandidateList("EUR/JPY (OTC)", isBottomLeft = true, isTop = false)
+
+        val topScore = topCandidates.maxOf { it.score }
+        val blScore = blCandidates.maxOf { it.score }
+
+        assertTrue("Bottom-left candidate should outscore top candidate", blScore > topScore)
     }
 
     private fun drawSyntheticCandle(

@@ -103,6 +103,7 @@ fun OverlayBubbleRoot(
     QXSignalBubbleTheme {
         if (!isExpanded) {
             CollapsedBubbleView(
+                scanState = scanState,
                 lastSignal = lastSignal,
                 isScanning = scanState is BubbleScanState.Scanning,
                 onTap = onBubbleTap,
@@ -121,6 +122,7 @@ fun OverlayBubbleRoot(
 
 @Composable
 private fun CollapsedBubbleView(
+    scanState: BubbleScanState,
     lastSignal: SignalResult?,
     isScanning: Boolean,
     onTap: () -> Unit,
@@ -138,6 +140,7 @@ private fun CollapsedBubbleView(
 
     val ringColor = when {
         isScanning -> QxCyan
+        scanState is BubbleScanState.NoChart -> QxAmber
         lastSignal?.direction == SignalDirection.CALL -> QxGreen
         lastSignal?.direction == SignalDirection.PUT -> QxRed
         lastSignal?.direction == SignalDirection.WAIT -> QxAmber
@@ -190,6 +193,7 @@ private fun CollapsedBubbleView(
                 Text(
                     text = when {
                         isScanning -> "SCAN"
+                        scanState is BubbleScanState.NoChart -> "ALERT"
                         lastSignal?.direction == SignalDirection.CALL -> "CALL"
                         lastSignal?.direction == SignalDirection.PUT -> "PUT"
                         lastSignal?.direction == SignalDirection.WAIT -> "WAIT"
@@ -331,6 +335,12 @@ private fun ExpandedSignalCard(
                             OverlayResultView(
                                 signal = state.signal,
                                 onScanAgain = onPredict,
+                            )
+                        }
+                        is BubbleScanState.NoChart -> {
+                            OverlayNoChartView(
+                                state = state,
+                                onRetry = onPredict,
                             )
                         }
                     }
@@ -985,6 +995,134 @@ private fun ReasonRow(
             lineHeight = 15.sp,
             color = if (isPass) QxTextPrimary else QxTextSecondary,
         )
+    }
+}
+
+@Composable
+private fun OverlayNoChartView(
+    state: BubbleScanState.NoChart,
+    onRetry: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("overlay_no_chart_view"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(60.dp)
+                .clip(CircleShape)
+                .background(QxAmber.copy(alpha = 0.16f))
+                .border(1.5.dp, QxAmber.copy(alpha = 0.6f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = QxAmber,
+                modifier = Modifier.size(30.dp),
+            )
+        }
+
+        Text(
+            text = state.title,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 18.sp,
+            letterSpacing = 1.sp,
+            color = QxAmber,
+            modifier = Modifier.testTag("no_chart_title"),
+        )
+
+        state.detectedPairLabel?.let { pair ->
+            Surface(
+                color = QxNavyCard,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, QxBorderSubtle),
+            ) {
+                Text(
+                    text = "PAIR: $pair",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 11.sp,
+                    color = QxCyan,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = QxNavyCard,
+            border = BorderStroke(1.dp, QxBorderSubtle),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = state.messageBn,
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = QxTextPrimary,
+                )
+                Text(
+                    text = state.messageEn,
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = QxTextSecondary,
+                )
+            }
+        }
+
+        Button(
+            onClick = onRetry,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("no_chart_retry_button"),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color.Transparent,
+                contentColor = QxNavyDeep,
+            ),
+            contentPadding = PaddingValues(0.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(QxCyan, QxGreen),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = QxNavyDeep,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "SCAN AGAIN",
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        letterSpacing = 1.sp,
+                        color = QxNavyDeep,
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -56,4 +56,10 @@ sealed interface BubbleScanState {
     data object Idle : BubbleScanState
     data class Scanning(val stepIndex: Int, val isScreenMode: Boolean = false) : BubbleScanState
     data class Result(val signal: SignalResult) : BubbleScanState
+    data class NoChart(
+        val title: String = "NO CHART FOUND",
+        val messageBn: String = "কোনো চার্ট দেখতে পাচ্ছি না — Quotex chart খুলে আবার চাপুন",
+        val messageEn: String = "No chart visible — open a Quotex chart and tap again.",
+        val detectedPairLabel: String? = null,
+    ) : BubbleScanState
 }

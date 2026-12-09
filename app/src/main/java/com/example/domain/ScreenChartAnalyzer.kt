@@ -9,6 +9,7 @@ import kotlin.math.min
 
 sealed interface ScreenChartOutcome {
     data class Success(val signal: SignalResult) : ScreenChartOutcome
+    data class NoChart(val reason: String) : ScreenChartOutcome
     data class Failure(val reason: String) : ScreenChartOutcome
 }
 
@@ -114,7 +115,7 @@ object ScreenChartAnalyzer {
         }
 
         if (totalCandlePixels < MIN_TOTAL_CANDLE_PIXELS) {
-            return ScreenChartOutcome.Failure("chart not found ($totalCandlePixels candle px detected)")
+            return ScreenChartOutcome.NoChart("No chart candle pixels detected ($totalCandlePixels candle px found)")
         }
 
         // Tolerant per-column threshold so zoomed-out Quotex candles are kept
@@ -166,8 +167,8 @@ object ScreenChartAnalyzer {
         }
 
         if (clusters.size < MIN_CLUSTERS) {
-            return ScreenChartOutcome.Failure(
-                "chart not found (${clusters.size} candles detected, need $MIN_CLUSTERS+)",
+            return ScreenChartOutcome.NoChart(
+                "Too few candle columns (${clusters.size} candles detected, need $MIN_CLUSTERS+)",
             )
         }
 
