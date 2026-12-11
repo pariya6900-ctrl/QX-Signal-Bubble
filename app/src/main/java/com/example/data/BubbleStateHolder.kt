@@ -2,6 +2,7 @@ package com.example.data
 
 import android.graphics.Bitmap
 import com.example.domain.PairOcrDetector
+import com.example.domain.PriceOcrDetector
 import com.example.domain.ScreenChartAnalyzer
 import com.example.domain.ScreenChartOutcome
 import com.example.domain.SignalAnalyzer
@@ -104,12 +105,14 @@ object BubbleStateHolder {
                     val analysisDeferred = async(Dispatchers.Default) {
                         try {
                             val ocrResult = PairOcrDetector.detectPairAndAxis(capturedBitmap)
+                            val detectedPrice = PriceOcrDetector.detect(capturedBitmap)
                             val chartOutcome = ScreenChartAnalyzer.analyzeBitmap(
                                 bitmap = capturedBitmap,
                                 detectedPairLabel = ocrResult.pairLabel,
                                 hasRoundNumberLevel = ocrResult.hasRoundNumberLevel,
                             )
-                            ocrResult.pairLabel to chartOutcome
+                            val pricedOutcome = if (chartOutcome is ScreenChartOutcome.Success && detectedPrice != null) ScreenChartOutcome.Success(chartOutcome.signal.copy(lastCandlePrice = detectedPrice.value, currentPriceLabel = detectedPrice.label)) else chartOutcome
+                            ocrResult.pairLabel to pricedOutcome
                         } finally {
                             if (!capturedBitmap.isRecycled) {
                                 capturedBitmap.recycle()
