@@ -689,6 +689,7 @@ private fun OverlayResultView(
             )
         }
 
+        if (signal.screenFailureReason == null) { Surface(modifier = Modifier.fillMaxWidth().testTag("current_price_banner"), shape = RoundedCornerShape(10.dp), color = QxNavyCard, border = BorderStroke(1.dp, QxCyan.copy(alpha = 0.35f))) { Text(text = "PRICE: " + (signal.currentPriceLabel ?: signal.lastCandlePrice?.toString() ?: "--"), fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = if (signal.currentPriceLabel == null && signal.lastCandlePrice == null) QxAmber else QxTextPrimary, maxLines = 1, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) } }
         // Matched Pattern Banner (always explicitly shown for screen analysis)
         val patternName = signal.matchedPatternName ?: if (signal.source == AnalysisSource.SCREEN_ANALYSIS) "None matched" else null
         if (patternName != null) {
