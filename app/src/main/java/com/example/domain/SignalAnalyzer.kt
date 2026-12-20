@@ -14,8 +14,8 @@ object SignalAnalyzer {
     const val MIN_CLOSED_CANDLES = 55
     private const val SWING_LOOKBACK = 30
     private const val AVG_RANGE_PERIOD = 14
-    private const val MAX_CONFIDENCE = 86
-    private const val MIN_PASS_CONFIDENCE = 55
+    private const val MAX_CONFIDENCE = 85
+    private const val MIN_PASS_CONFIDENCE = 50
 
     fun unavailableResult(
         detail: String? = null,
@@ -128,11 +128,13 @@ object SignalAnalyzer {
             )
         }
 
+        val prevClose = closedCandles[lastIdx - 1].close
         val isBullishBias = price > ema9Now
         return if (isBullishBias) {
             evaluateCall(
                 pairLabel = pairLabel,
                 price = price,
+                prevClose = prevClose,
                 ema9Now = ema9Now,
                 ema20Now = ema20Now,
                 ema50Now = ema50Now,
@@ -154,6 +156,7 @@ object SignalAnalyzer {
             evaluatePut(
                 pairLabel = pairLabel,
                 price = price,
+                prevClose = prevClose,
                 ema9Now = ema9Now,
                 ema20Now = ema20Now,
                 ema50Now = ema50Now,
@@ -177,6 +180,7 @@ object SignalAnalyzer {
     private fun evaluateCall(
         pairLabel: String,
         price: Double,
+        prevClose: Double,
         ema9Now: Double,
         ema20Now: Double,
         ema50Now: Double,
@@ -205,47 +209,52 @@ object SignalAnalyzer {
         }
         val roomMultiple = if (roomToResistance.isInfinite()) 99.0 else roomToResistance / avgRange
         val c3Room = roomToResistance >= 0.8 * avgRange
+        val strongBreakout = isStrongBullishBreakout(lastCandle, avgRange, nearestResistance)
+        val isNearResistance = nearestResistance != null && roomMultiple < 0.8
+        val blockedByResistance = nearestResistance != null && (
+            (roomMultiple < 0.35 && !strongBreakout) ||
+                (roomMultiple < 1.0 && !c1Trend && (lastCandle.close <= lastCandle.open || lastCandle.close < prevClose))
+            )
 
         val passedReasons = mutableListOf<String>()
         val failedReasons = mutableListOf<String>()
 
-        passedReasons += "Price (${formatPrice(price)}) > EMA 9 (${formatPrice(ema9Now)})"
+        passedReasons += "Close > EMA9"
 
         if (c1Trend) {
-            val detail = when {
-                ema20Now > ema50Now && recentBullishCross -> "EMA 20 > EMA 50 with recent bullish cross"
-                ema20Now > ema50Now -> "EMA 20 (${formatPrice(ema20Now)}) > EMA 50 (${formatPrice(ema50Now)})"
-                else -> "Recent bullish EMA cross detected"
+            passedReasons += when {
+                ema20Now > ema50Now && recentBullishCross -> "EMA20>50 bullish cross"
+                ema20Now > ema50Now -> "Bullish EMA20>50 trend"
+                else -> "Recent bullish EMA cross"
             }
-            passedReasons += detail
         } else {
-            failedReasons += "EMA 20 (${formatPrice(ema20Now)}) <= EMA 50 (${formatPrice(ema50Now)}) with no recent bullish cross"
+            failedReasons += "EMA20 <= EMA50"
         }
 
         if (c2Rsi) {
-            passedReasons += "RSI(14) ${formatNum(rsiNow)} > 50 & rising (prev ${formatNum(rsiPrev)})"
+            passedReasons += "RSI ${formatNum(rsiNow)} rising"
         } else {
-            failedReasons += "RSI(14) ${formatNum(rsiNow)} (prev ${formatNum(rsiPrev)}) — not > 50 and rising"
+            failedReasons += "RSI ${formatNum(rsiNow)} weak"
         }
 
         if (c3Room) {
-            val detail = if (nearestResistance == null) {
-                "Clear above recent 30m swing high"
+            passedReasons += if (nearestResistance == null) {
+                "Above swing high"
             } else {
-                "Room to resistance ${formatPrice(nearestResistance)} (${formatNum(roomMultiple)}x avg range)"
+                "Room to res (${formatNum(roomMultiple)}x)"
             }
-            passedReasons += detail
+        } else if (strongBreakout) {
+            passedReasons += "Strong resistance breakout"
         } else {
-            failedReasons += "Resistance at ${nearestResistance?.let { formatPrice(it) }} too close (${formatNum(roomMultiple)}x < 0.8x avg range)"
+            failedReasons += "Near res (${formatNum(roomMultiple)}x range)"
         }
 
         val passCount = listOf(c1Trend, c2Rsi, c3Room).count { it }
-        if (passCount < 2) {
-            val waitConfidence = (38 + passCount * 8).coerceIn(35, 52)
+        if (blockedByResistance) {
             return SignalResult(
                 detectedPairLabel = pairLabel,
                 direction = SignalDirection.WAIT,
-                confidencePercent = waitConfidence,
+                confidencePercent = 44,
                 signalTimeMillis = nowMillis,
                 enterAtMillis = enterAt,
                 endsAtMillis = endsAt,
@@ -253,14 +262,39 @@ object SignalAnalyzer {
                 lastCandleTimeSec = lastCandle.timestampSec,
                 lastCandlePrice = price,
                 reasons = passedReasons,
-                failedReasons = failedReasons,
+                failedReasons = listOf("Near resistance — no clear breakout") + failedReasons.take(1),
                 indicators = snapshot,
                 source = AnalysisSource.LIVE_DATA,
                 screenFailureReason = screenFailureReason,
+                proximityWarning = "Near resistance - pullback may come",
             )
         }
 
-        var confidence = if (passCount == 3) 69 else 58
+        if (passCount == 0 && !strongBreakout) {
+            return SignalResult(
+                detectedPairLabel = pairLabel,
+                direction = SignalDirection.WAIT,
+                confidencePercent = 40,
+                signalTimeMillis = nowMillis,
+                enterAtMillis = enterAt,
+                endsAtMillis = endsAt,
+                isLiveData = true,
+                lastCandleTimeSec = lastCandle.timestampSec,
+                lastCandlePrice = price,
+                reasons = passedReasons,
+                failedReasons = listOf("Weak/mixed bullish setup") + failedReasons.take(1),
+                indicators = snapshot,
+                source = AnalysisSource.LIVE_DATA,
+                screenFailureReason = screenFailureReason,
+                proximityWarning = if (isNearResistance) "Near resistance - pullback may come" else null,
+            )
+        }
+
+        var confidence = when (passCount) {
+            3 -> 72
+            2 -> 61
+            else -> 51
+        }
         if (ema20Now > ema50Now && ema9Now > ema20Now) {
             confidence += 4
         } else if (c1Trend) {
@@ -269,19 +303,30 @@ object SignalAnalyzer {
         if (c2Rsi) {
             confidence += when {
                 rsiNow > 76.0 -> 0
-                rsiNow in 54.0..70.0 && (rsiNow - rsiPrev) >= 1.2 -> 6
+                rsiNow in 54.0..70.0 && (rsiNow - rsiPrev) >= 1.2 -> 5
                 else -> 3
             }
         }
         if (c3Room) {
             confidence += when {
                 nearestResistance == null -> 4
-                roomMultiple >= 1.5 -> 5
-                roomMultiple >= 1.0 -> 3
+                roomMultiple >= 1.5 -> 4
+                roomMultiple >= 1.0 -> 2
                 else -> 1
             }
+        } else if (strongBreakout) {
+            confidence += 2
+        }
+        if (passCount == 1) {
+            failedReasons.add(0, "Mixed signals — lower conf")
+            confidence = confidence.coerceIn(MIN_PASS_CONFIDENCE, 59)
         }
         confidence = confidence.coerceIn(MIN_PASS_CONFIDENCE, MAX_CONFIDENCE)
+        val proximityWarning = if (isNearResistance || (strongBreakout && nearestResistance != null && roomMultiple < 1.0)) {
+            "Near resistance - pullback may come"
+        } else {
+            null
+        }
 
         return SignalResult(
             detectedPairLabel = pairLabel,
@@ -293,17 +338,19 @@ object SignalAnalyzer {
             isLiveData = true,
             lastCandleTimeSec = lastCandle.timestampSec,
             lastCandlePrice = price,
-            reasons = passedReasons,
-            failedReasons = failedReasons,
+            reasons = passedReasons.take(3),
+            failedReasons = failedReasons.take(2),
             indicators = snapshot,
             source = AnalysisSource.LIVE_DATA,
             screenFailureReason = screenFailureReason,
+            proximityWarning = proximityWarning,
         )
     }
 
     private fun evaluatePut(
         pairLabel: String,
         price: Double,
+        prevClose: Double,
         ema9Now: Double,
         ema20Now: Double,
         ema50Now: Double,
@@ -332,47 +379,52 @@ object SignalAnalyzer {
         }
         val roomMultiple = if (roomToSupport.isInfinite()) 99.0 else roomToSupport / avgRange
         val c3Room = roomToSupport >= 0.8 * avgRange
+        val strongBreakdown = isStrongBearishBreakdown(lastCandle, avgRange, nearestSupport)
+        val isNearSupport = nearestSupport != null && roomMultiple < 0.8
+        val blockedBySupport = nearestSupport != null && (
+            (roomMultiple < 0.35 && !strongBreakdown) ||
+                (roomMultiple < 1.0 && !c1Trend && (lastCandle.close >= lastCandle.open || lastCandle.close > prevClose))
+            )
 
         val passedReasons = mutableListOf<String>()
         val failedReasons = mutableListOf<String>()
 
-        passedReasons += "Price (${formatPrice(price)}) < EMA 9 (${formatPrice(ema9Now)})"
+        passedReasons += "Close < EMA9"
 
         if (c1Trend) {
-            val detail = when {
-                ema20Now < ema50Now && recentBearishCross -> "EMA 20 < EMA 50 with recent bearish cross"
-                ema20Now < ema50Now -> "EMA 20 (${formatPrice(ema20Now)}) < EMA 50 (${formatPrice(ema50Now)})"
-                else -> "Recent bearish EMA cross detected"
+            passedReasons += when {
+                ema20Now < ema50Now && recentBearishCross -> "EMA20<50 bearish cross"
+                ema20Now < ema50Now -> "Bearish EMA20<50 trend"
+                else -> "Recent bearish EMA cross"
             }
-            passedReasons += detail
         } else {
-            failedReasons += "EMA 20 (${formatPrice(ema20Now)}) >= EMA 50 (${formatPrice(ema50Now)}) with no recent bearish cross"
+            failedReasons += "EMA20 >= EMA50"
         }
 
         if (c2Rsi) {
-            passedReasons += "RSI(14) ${formatNum(rsiNow)} < 50 & falling (prev ${formatNum(rsiPrev)})"
+            passedReasons += "RSI ${formatNum(rsiNow)} falling"
         } else {
-            failedReasons += "RSI(14) ${formatNum(rsiNow)} (prev ${formatNum(rsiPrev)}) — not < 50 and falling"
+            failedReasons += "RSI ${formatNum(rsiNow)} weak"
         }
 
         if (c3Room) {
-            val detail = if (nearestSupport == null) {
-                "Clear below recent 30m swing low"
+            passedReasons += if (nearestSupport == null) {
+                "Below swing low"
             } else {
-                "Room to support ${formatPrice(nearestSupport)} (${formatNum(roomMultiple)}x avg range)"
+                "Room to sup (${formatNum(roomMultiple)}x)"
             }
-            passedReasons += detail
+        } else if (strongBreakdown) {
+            passedReasons += "Strong support breakdown"
         } else {
-            failedReasons += "Support at ${nearestSupport?.let { formatPrice(it) }} too close (${formatNum(roomMultiple)}x < 0.8x avg range)"
+            failedReasons += "Near sup (${formatNum(roomMultiple)}x range)"
         }
 
         val passCount = listOf(c1Trend, c2Rsi, c3Room).count { it }
-        if (passCount < 2) {
-            val waitConfidence = (38 + passCount * 8).coerceIn(35, 52)
+        if (blockedBySupport) {
             return SignalResult(
                 detectedPairLabel = pairLabel,
                 direction = SignalDirection.WAIT,
-                confidencePercent = waitConfidence,
+                confidencePercent = 44,
                 signalTimeMillis = nowMillis,
                 enterAtMillis = enterAt,
                 endsAtMillis = endsAt,
@@ -380,14 +432,39 @@ object SignalAnalyzer {
                 lastCandleTimeSec = lastCandle.timestampSec,
                 lastCandlePrice = price,
                 reasons = passedReasons,
-                failedReasons = failedReasons,
+                failedReasons = listOf("Near support — no clear breakdown") + failedReasons.take(1),
                 indicators = snapshot,
                 source = AnalysisSource.LIVE_DATA,
                 screenFailureReason = screenFailureReason,
+                proximityWarning = "Near support - pullback may come",
             )
         }
 
-        var confidence = if (passCount == 3) 69 else 58
+        if (passCount == 0 && !strongBreakdown) {
+            return SignalResult(
+                detectedPairLabel = pairLabel,
+                direction = SignalDirection.WAIT,
+                confidencePercent = 40,
+                signalTimeMillis = nowMillis,
+                enterAtMillis = enterAt,
+                endsAtMillis = endsAt,
+                isLiveData = true,
+                lastCandleTimeSec = lastCandle.timestampSec,
+                lastCandlePrice = price,
+                reasons = passedReasons,
+                failedReasons = listOf("Weak/mixed bearish setup") + failedReasons.take(1),
+                indicators = snapshot,
+                source = AnalysisSource.LIVE_DATA,
+                screenFailureReason = screenFailureReason,
+                proximityWarning = if (isNearSupport) "Near support - pullback may come" else null,
+            )
+        }
+
+        var confidence = when (passCount) {
+            3 -> 72
+            2 -> 61
+            else -> 51
+        }
         if (ema20Now < ema50Now && ema9Now < ema20Now) {
             confidence += 4
         } else if (c1Trend) {
@@ -396,19 +473,30 @@ object SignalAnalyzer {
         if (c2Rsi) {
             confidence += when {
                 rsiNow < 24.0 -> 0
-                rsiNow in 30.0..46.0 && (rsiPrev - rsiNow) >= 1.2 -> 6
+                rsiNow in 30.0..46.0 && (rsiPrev - rsiNow) >= 1.2 -> 5
                 else -> 3
             }
         }
         if (c3Room) {
             confidence += when {
                 nearestSupport == null -> 4
-                roomMultiple >= 1.5 -> 5
-                roomMultiple >= 1.0 -> 3
+                roomMultiple >= 1.5 -> 4
+                roomMultiple >= 1.0 -> 2
                 else -> 1
             }
+        } else if (strongBreakdown) {
+            confidence += 2
+        }
+        if (passCount == 1) {
+            failedReasons.add(0, "Mixed signals — lower conf")
+            confidence = confidence.coerceIn(MIN_PASS_CONFIDENCE, 59)
         }
         confidence = confidence.coerceIn(MIN_PASS_CONFIDENCE, MAX_CONFIDENCE)
+        val proximityWarning = if (isNearSupport || (strongBreakdown && nearestSupport != null && roomMultiple < 1.0)) {
+            "Near support - pullback may come"
+        } else {
+            null
+        }
 
         return SignalResult(
             detectedPairLabel = pairLabel,
@@ -420,12 +508,41 @@ object SignalAnalyzer {
             isLiveData = true,
             lastCandleTimeSec = lastCandle.timestampSec,
             lastCandlePrice = price,
-            reasons = passedReasons,
-            failedReasons = failedReasons,
+            reasons = passedReasons.take(3),
+            failedReasons = failedReasons.take(2),
             indicators = snapshot,
             source = AnalysisSource.LIVE_DATA,
             screenFailureReason = screenFailureReason,
+            proximityWarning = proximityWarning,
         )
+    }
+
+    private fun isStrongBullishBreakout(
+        candle: Candle,
+        avgRange: Double,
+        resistance: Double?,
+    ): Boolean {
+        val body = candle.close - candle.open
+        if (body <= 0.0) return false
+        val upperWick = (candle.high - candle.close).coerceAtLeast(0.0)
+        val strongBody = body >= 0.55 * avgRange
+        val strongClose = upperWick <= body * 0.45
+        val clearsLevel = resistance == null || candle.close >= resistance
+        return strongBody && strongClose && clearsLevel
+    }
+
+    private fun isStrongBearishBreakdown(
+        candle: Candle,
+        avgRange: Double,
+        support: Double?,
+    ): Boolean {
+        val body = candle.open - candle.close
+        if (body <= 0.0) return false
+        val lowerWick = (candle.close - candle.low).coerceAtLeast(0.0)
+        val strongBody = body >= 0.55 * avgRange
+        val strongClose = lowerWick <= body * 0.45
+        val clearsLevel = support == null || candle.close <= support
+        return strongBody && strongClose && clearsLevel
     }
 
     fun nextMinuteOpenMillis(nowMillis: Long): Long = ((nowMillis / 60_000L) + 1L) * 60_000L

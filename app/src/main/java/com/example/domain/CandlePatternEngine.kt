@@ -53,6 +53,10 @@ data class ChartContext(
     val recentSwingLowY: Int,
     val isOtc: Boolean,
     val hasRoundNumberLevel: Boolean = false,
+    val priorSwingHighY: Int = recentSwingHighY,
+    val priorSwingLowY: Int = recentSwingLowY,
+    val isLastCandleForming: Boolean = false,
+    val formingCandle: RichChartCandle? = null,
 )
 
 data class PatternMatchResult(
@@ -148,9 +152,14 @@ object CandlePatternEngine {
         posFromTop: Double,
         isOtc: Boolean,
         hasRoundNumberLevel: Boolean = false,
+        isLastCandleForming: Boolean = false,
+        formingCandle: RichChartCandle? = null,
     ): ChartContext {
         val swingHigh = if (candles.isNotEmpty()) candles.minOf { it.wickTopY } else 0
         val swingLow = if (candles.isNotEmpty()) candles.maxOf { it.wickBottomY } else 100
+        val priorCandles = if (candles.size >= 2) candles.dropLast(1) else candles
+        val priorSwingHigh = if (priorCandles.isNotEmpty()) priorCandles.minOf { it.wickTopY } else swingHigh
+        val priorSwingLow = if (priorCandles.isNotEmpty()) priorCandles.maxOf { it.wickBottomY } else swingLow
         val isNearResistance = posFromTop <= 0.22
         val isNearSupport = posFromTop >= 0.78
 
@@ -165,7 +174,47 @@ object CandlePatternEngine {
             recentSwingLowY = swingLow,
             isOtc = isOtc,
             hasRoundNumberLevel = hasRoundNumberLevel,
+            priorSwingHighY = priorSwingHigh,
+            priorSwingLowY = priorSwingLow,
+            isLastCandleForming = isLastCandleForming,
+            formingCandle = formingCandle,
         )
+    }
+
+    fun isStrongBullishBreakout(
+        closedCandle: RichChartCandle,
+        priorSwingHighY: Int,
+        candles: List<RichChartCandle>,
+    ): Boolean {
+        if (closedCandle.color != ExtractedCandleColor.GREEN) return false
+        val medianBody = medianBodyHeight(candles)
+        val strongBody = closedCandle.isMarubozu ||
+            closedCandle.relativeBodySize == RelativeBodySize.BIG ||
+            closedCandle.bodyHeight >= medianBody * 1.15
+        val cleanTop = closedCandle.upperWick <= (closedCandle.bodyHeight * 0.45).toInt()
+        val brokeAbove = closedCandle.bodyTopY <= priorSwingHighY + 3
+        return strongBody && cleanTop && brokeAbove
+    }
+
+    fun isStrongBearishBreakdown(
+        closedCandle: RichChartCandle,
+        priorSwingLowY: Int,
+        candles: List<RichChartCandle>,
+    ): Boolean {
+        if (closedCandle.color != ExtractedCandleColor.RED) return false
+        val medianBody = medianBodyHeight(candles)
+        val strongBody = closedCandle.isMarubozu ||
+            closedCandle.relativeBodySize == RelativeBodySize.BIG ||
+            closedCandle.bodyHeight >= medianBody * 1.15
+        val cleanBottom = closedCandle.lowerWick <= (closedCandle.bodyHeight * 0.45).toInt()
+        val brokeBelow = closedCandle.bodyBottomY >= priorSwingLowY - 3
+        return strongBody && cleanBottom && brokeBelow
+    }
+
+    private fun medianBodyHeight(candles: List<RichChartCandle>): Double {
+        if (candles.isEmpty()) return 1.0
+        val sorted = candles.map { it.bodyHeight.toDouble() }.sorted()
+        return sorted[sorted.size / 2].coerceAtLeast(1.0)
     }
 
     /**
@@ -254,13 +303,13 @@ object CandlePatternEngine {
                 matches += createMatch(
                     name = "Part-22 Support Hammer",
                     rawDirection = SignalDirection.CALL,
-                    baseConfidence = 78,
-                    reason = "Part-22 setup: support hammer pin bar confirmed by strong green reversal candle",
-                    priority = 89,
-                    context = context,
-                )
-            }
+                baseConfidence = 72,
+                reason = "Part-22 setup: support hammer + green close",
+                priority = 89,
+                context = context,
+            )
         }
+    }
 
         // Part-23 Resistance Rejection Confirmation
         if ((context.isNearResistance || context.zone == ScreenChartAnalyzer.ChartZone.TOP_RESISTANCE) && c2 != null) {
@@ -283,8 +332,8 @@ object CandlePatternEngine {
                 matches += createMatch(
                     name = "Part-24 Resistance F-F-L-C",
                     rawDirection = SignalDirection.PUT,
-                    baseConfidence = 76,
-                    reason = "Part-24 setup: resistance F-F-L-C sequence Green-Red-Green at resistance zone expects next red",
+                    baseConfidence = 72,
+                    reason = "Part-24: F-F-L-C (G-R-G) at resistance",
                     priority = 87,
                     context = context,
                 )
@@ -297,8 +346,8 @@ object CandlePatternEngine {
                 matches += createMatch(
                     name = "Part-25 Support F-F-L-C",
                     rawDirection = SignalDirection.CALL,
-                    baseConfidence = 76,
-                    reason = "Part-25 setup: support F-F-L-C sequence Red-Green-Red at support zone expects next green",
+                    baseConfidence = 72,
+                    reason = "Part-25: F-F-L-C (R-G-R) at support",
                     priority = 87,
                     context = context,
                 )
@@ -700,11 +749,11 @@ object CandlePatternEngine {
 
         if (matches.isEmpty()) return null
 
-        // Pick highest priority match; if there are multiple, optionally mention confirming count
+        // Pick highest priority match; keep reason concise
         val best = matches.maxByOrNull { it.priority } ?: return null
         val confirmingCount = matches.count { it.direction == best.direction && it.patternName != best.patternName }
         val finalReason = if (confirmingCount > 0) {
-            "${best.reason} (also supported by $confirmingCount other setup${if (confirmingCount > 1) "s" else ""})"
+            "${best.reason} (+$confirmingCount confirming)"
         } else {
             best.reason
         }
@@ -723,43 +772,112 @@ object CandlePatternEngine {
         var conf = baseConfidence
         var finalDirection = rawDirection
         var conflictReason: String? = null
+        var proximityWarning: String? = null
+        val lastClosed = context.candles.lastOrNull()
 
-        // Agreement boosters
+        // Agreement / confluence adjustments
         if (rawDirection == SignalDirection.CALL) {
             if (context.trend == ScreenChartAnalyzer.ChartTrend.RISING) conf += 5
             if (context.zone == ScreenChartAnalyzer.ChartZone.BOTTOM_SUPPORT) conf += 4
             if (context.zone == ScreenChartAnalyzer.ChartZone.MID_RANGE && !context.isNearResistance) conf += 2
+            if (lastClosed != null && lastClosed.color == ExtractedCandleColor.GREEN && lastClosed.relativeBodySize != RelativeBodySize.SMALL) {
+                conf += 2
+            }
+            if (context.trend == ScreenChartAnalyzer.ChartTrend.RISING &&
+                (context.zone == ScreenChartAnalyzer.ChartZone.BOTTOM_SUPPORT ||
+                    (context.zone == ScreenChartAnalyzer.ChartZone.MID_RANGE && !context.isNearResistance)) &&
+                lastClosed?.color == ExtractedCandleColor.GREEN
+            ) {
+                conf += 2
+            }
         } else if (rawDirection == SignalDirection.PUT) {
             if (context.trend == ScreenChartAnalyzer.ChartTrend.FALLING) conf += 5
             if (context.zone == ScreenChartAnalyzer.ChartZone.TOP_RESISTANCE) conf += 4
             if (context.zone == ScreenChartAnalyzer.ChartZone.MID_RANGE && !context.isNearSupport) conf += 2
-        }
-
-        // Severe conflict checks
-        if (rawDirection == SignalDirection.CALL) {
-            if (context.posFromTop <= 0.08) {
-                // CALL right under resistance ceiling
-                finalDirection = SignalDirection.WAIT
-                conf = 45
-                conflictReason = "CALL pattern conflicts with immediate overhead resistance zone"
-            } else if (context.trend == ScreenChartAnalyzer.ChartTrend.FALLING && !context.isNearSupport) {
-                conf = (conf - 16).coerceAtMost(52)
-                conflictReason = "CALL pattern conflicts with prevailing downtrend"
+            if (lastClosed != null && lastClosed.color == ExtractedCandleColor.RED && lastClosed.relativeBodySize != RelativeBodySize.SMALL) {
+                conf += 2
             }
-        } else if (rawDirection == SignalDirection.PUT) {
-            if (context.posFromTop >= 0.92) {
-                // PUT right over support floor
-                finalDirection = SignalDirection.WAIT
-                conf = 45
-                conflictReason = "PUT pattern conflicts with immediate support zone bounce risk"
-            } else if (context.trend == ScreenChartAnalyzer.ChartTrend.RISING && !context.isNearResistance) {
-                conf = (conf - 16).coerceAtMost(52)
-                conflictReason = "PUT pattern conflicts with prevailing uptrend"
+            if (context.trend == ScreenChartAnalyzer.ChartTrend.FALLING &&
+                (context.zone == ScreenChartAnalyzer.ChartZone.TOP_RESISTANCE ||
+                    (context.zone == ScreenChartAnalyzer.ChartZone.MID_RANGE && !context.isNearSupport)) &&
+                lastClosed?.color == ExtractedCandleColor.RED
+            ) {
+                conf += 2
             }
         }
 
-        val clampedConfidence = conf.coerceIn(40, 86)
-        val proximityWarning = evaluateProximityWarning(finalDirection, context.isNearResistance, context.isNearSupport)
+        // Strict S/R breakout/breakdown gate:
+        // Near resistance, block CALL unless clear strong closed breakout.
+        // Near support, block PUT unless clear strong closed breakdown.
+        if (rawDirection == SignalDirection.CALL && context.isNearResistance) {
+            proximityWarning = "Near resistance - pullback may come"
+            val clearBreakout = lastClosed != null &&
+                isStrongBullishBreakout(lastClosed, context.priorSwingHighY, context.candles)
+            if (!clearBreakout) {
+                finalDirection = SignalDirection.WAIT
+                conf = 44
+                conflictReason = "At resistance — no clear breakout"
+            } else {
+                conf = (conf - 4).coerceAtMost(78)
+                conflictReason = "Resistance breakout — watch retest"
+            }
+        } else if (rawDirection == SignalDirection.PUT && context.isNearSupport) {
+            proximityWarning = "Near support - pullback may come"
+            val clearBreakdown = lastClosed != null &&
+                isStrongBearishBreakdown(lastClosed, context.priorSwingLowY, context.candles)
+            if (!clearBreakdown) {
+                finalDirection = SignalDirection.WAIT
+                conf = 44
+                conflictReason = "At support — no clear breakdown"
+            } else {
+                conf = (conf - 4).coerceAtMost(78)
+                conflictReason = "Support breakdown — watch retest"
+            }
+        }
+
+        // Partial conflicts: prefer directional signal with honest lower confidence instead of WAIT
+        if (finalDirection == SignalDirection.CALL) {
+            if (context.trend == ScreenChartAnalyzer.ChartTrend.FALLING && !context.isNearSupport) {
+                conf = (conf - 16).coerceIn(50, 62)
+                if (conflictReason == null) conflictReason = "Against downtrend — lower conf"
+            } else if (context.trend == ScreenChartAnalyzer.ChartTrend.FLAT) {
+                conf = (conf - 7).coerceIn(52, 72)
+                if (conflictReason == null) conflictReason = "Sideways range — lower conf"
+            }
+        } else if (finalDirection == SignalDirection.PUT) {
+            if (context.trend == ScreenChartAnalyzer.ChartTrend.RISING && !context.isNearResistance) {
+                conf = (conf - 16).coerceIn(50, 62)
+                if (conflictReason == null) conflictReason = "Against uptrend — lower conf"
+            } else if (context.trend == ScreenChartAnalyzer.ChartTrend.FLAT) {
+                conf = (conf - 7).coerceIn(52, 72)
+                if (conflictReason == null) conflictReason = "Sideways range — lower conf"
+            }
+        }
+
+        // Forming-candle caution (still prefers directional signal when closed setup holds)
+        if (context.isLastCandleForming && finalDirection != SignalDirection.WAIT) {
+            val forming = context.formingCandle
+            val opposes = (finalDirection == SignalDirection.CALL && forming?.color == ExtractedCandleColor.RED) ||
+                (finalDirection == SignalDirection.PUT && forming?.color == ExtractedCandleColor.GREEN)
+            conf -= if (opposes) 6 else 3
+            val formingNote = if (opposes) {
+                "Forming candle opposes — lower conf"
+            } else {
+                "Live candle forming — used closed"
+            }
+            conflictReason = conflictReason?.let { "$it • $formingNote" } ?: formingNote
+        }
+
+        val clampedConfidence = if (finalDirection == SignalDirection.WAIT) {
+            conf.coerceIn(38, 49)
+        } else {
+            conf.coerceIn(50, MAX_CONFIDENCE)
+        }
+        val finalWarning = proximityWarning ?: evaluateProximityWarning(
+            finalDirection,
+            context.isNearResistance,
+            context.isNearSupport,
+        )
 
         return PatternMatchResult(
             patternName = name,
@@ -767,10 +885,12 @@ object CandlePatternEngine {
             confidence = clampedConfidence,
             reason = reason,
             conflictReason = conflictReason,
-            proximityWarning = proximityWarning,
+            proximityWarning = finalWarning,
             priority = priority,
         )
     }
+
+    private const val MAX_CONFIDENCE = 85
 
     fun evaluateProximityWarning(
         direction: SignalDirection,

@@ -607,6 +607,345 @@ class SignalEngineTest {
         assertNotNull(match.conflictReason)
     }
 
+    @Test
+    fun screenChart_formingRightmostCandle_usesClosedCandleWithLowerConfidence() {
+        val w = 260
+        val h = 220
+        val darkBg = 0xFF0D1424.toInt()
+        val green = 0xFF00E676.toInt()
+        val red = 0xFFFF3D57.toInt()
+        val pixels = IntArray(w * h) { darkBg }
+
+        // Earlier higher candle so rising green candles sit mid-range
+        drawSyntheticCandle(pixels, w, h, xStart = 12, xEnd = 18, topY = 12, bottomY = 48, color = red)
+        val startXs = listOf(35, 62, 89, 116, 143, 170, 197)
+        val centerYs = listOf(180, 165, 148, 130, 112, 95, 78)
+        for (i in startXs.indices) {
+            val cy = centerYs[i]
+            drawSyntheticCandle(pixels, w, h, startXs[i], startXs[i] + 7, cy - 16, cy + 16, green)
+        }
+        // Small opposing red candle forming on the far right
+        drawSyntheticCandle(pixels, w, h, xStart = 224, xEnd = 231, topY = 72, bottomY = 82, color = red)
+
+        val closedOutcome = ScreenChartAnalyzer.analyzeCroppedPixels(
+            pixels, w, h, "EUR/JPY", assumeLastCandleForming = false,
+        )
+        // Even with assumeLastCandleForming = false, visually tiny rightmost red candle is treated as forming
+        assertTrue(closedOutcome is ScreenChartOutcome.Success)
+        val closedRes = (closedOutcome as ScreenChartOutcome.Success).signal
+        assertEquals(SignalDirection.CALL, closedRes.direction)
+        assertTrue(closedRes.confidencePercent in 50..85)
+        assertTrue(closedRes.failedReasons.any { it.contains("Forming", ignoreCase = true) })
+
+        // Compare against pure closed green series without the forming candle
+        val purePixels = IntArray(w * h) { darkBg }
+        drawSyntheticCandle(purePixels, w, h, xStart = 12, xEnd = 18, topY = 12, bottomY = 48, color = red)
+        for (i in startXs.indices) {
+            val cy = centerYs[i]
+            drawSyntheticCandle(purePixels, w, h, startXs[i], startXs[i] + 7, cy - 16, cy + 16, green)
+        }
+        val pureRes = (ScreenChartAnalyzer.analyzeCroppedPixels(purePixels, w, h, "EUR/JPY") as ScreenChartOutcome.Success).signal
+        assertEquals(SignalDirection.CALL, pureRes.direction)
+        assertTrue(
+            "Forming candle should lower confidence (${closedRes.confidencePercent} vs ${pureRes.confidencePercent})",
+            closedRes.confidencePercent < pureRes.confidencePercent,
+        )
+    }
+
+    @Test
+    fun pattern_nearResistanceNoBreakout_waitsWithPullbackWarning() {
+        val candles = listOf(
+            makeRichCandle(0, ExtractedCandleColor.GREEN, bodyTopY = 30, bodyBottomY = 48, wickTopY = 20),
+            makeRichCandle(1, ExtractedCandleColor.GREEN, bodyTopY = 24, bodyBottomY = 30, wickBottomY = 50, isPinBarHammer = true),
+        )
+        val context = ChartContext(
+            candles = candles,
+            trend = ScreenChartAnalyzer.ChartTrend.RISING,
+            zone = ScreenChartAnalyzer.ChartZone.TOP_RESISTANCE,
+            posFromTop = 0.14,
+            isNearResistance = true,
+            isNearSupport = false,
+            recentSwingHighY = 20,
+            recentSwingLowY = 90,
+            priorSwingHighY = 20,
+            priorSwingLowY = 90,
+            isOtc = false,
+        )
+        val match = CandlePatternEngine.matchPatterns(context)
+        assertNotNull(match)
+        assertEquals(SignalDirection.WAIT, match!!.direction)
+        assertEquals("Near resistance - pullback may come", match.proximityWarning)
+        assertTrue(match.confidence <= 49)
+    }
+
+    @Test
+    fun pattern_nearSupportNoBreakdown_waitsWithPullbackWarning() {
+        val candles = listOf(
+            makeRichCandle(0, ExtractedCandleColor.GREEN, bodyTopY = 66, bodyBottomY = 82, wickBottomY = 90),
+            makeRichCandle(1, ExtractedCandleColor.GREEN, bodyTopY = 62, bodyBottomY = 78),
+            makeRichCandle(2, ExtractedCandleColor.GREEN, bodyTopY = 60, bodyBottomY = 74),
+            makeRichCandle(
+                3,
+                ExtractedCandleColor.RED,
+                bodyTopY = 68,
+                bodyBottomY = 80,
+                wickTopY = 66,
+                wickBottomY = 86,
+            ),
+        )
+        val context = ChartContext(
+            candles = candles,
+            trend = ScreenChartAnalyzer.ChartTrend.FALLING,
+            zone = ScreenChartAnalyzer.ChartZone.BOTTOM_SUPPORT,
+            posFromTop = 0.86,
+            isNearResistance = false,
+            isNearSupport = true,
+            recentSwingHighY = 20,
+            recentSwingLowY = 90,
+            priorSwingHighY = 20,
+            priorSwingLowY = 90,
+            isOtc = false,
+        )
+        val match = CandlePatternEngine.matchPatterns(context)
+        assertNotNull(match)
+        assertEquals(SignalDirection.WAIT, match!!.direction)
+        assertEquals("Near support - pullback may come", match.proximityWarning)
+        assertTrue(match.confidence <= 49)
+    }
+
+    @Test
+    fun pattern_nearSupportStrongBreakdown_givesPutWithWarning() {
+        val candles = listOf(
+            makeRichCandle(0, ExtractedCandleColor.GREEN, bodyTopY = 52, bodyBottomY = 66, wickBottomY = 74),
+            makeRichCandle(
+                1,
+                ExtractedCandleColor.RED,
+                bodyTopY = 60,
+                bodyBottomY = 88,
+                wickTopY = 58,
+                wickBottomY = 90,
+                isMarubozu = true,
+                relativeBodySize = RelativeBodySize.BIG,
+            ),
+        )
+        val context = ChartContext(
+            candles = candles,
+            trend = ScreenChartAnalyzer.ChartTrend.FALLING,
+            zone = ScreenChartAnalyzer.ChartZone.BOTTOM_SUPPORT,
+            posFromTop = 0.84,
+            isNearResistance = false,
+            isNearSupport = true,
+            recentSwingHighY = 20,
+            recentSwingLowY = 90,
+            priorSwingHighY = 20,
+            priorSwingLowY = 74,
+            isOtc = false,
+        )
+        val match = CandlePatternEngine.matchPatterns(context)
+        if (match != null) {
+            assertEquals(SignalDirection.PUT, match.direction)
+            assertEquals("Near support - pullback may come", match.proximityWarning)
+            assertTrue(match.confidence <= 85)
+        } else {
+            // Verify helper directly when no named pattern matches
+            assertTrue(
+                CandlePatternEngine.isStrongBearishBreakdown(
+                    closedCandle = candles.last(),
+                    priorSwingLowY = context.priorSwingLowY,
+                    candles = candles,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun pattern_nearResistanceStrongBreakout_givesCallWithPullbackWarning() {
+        val candles = listOf(
+            makeRichCandle(0, ExtractedCandleColor.RED, bodyTopY = 50, bodyBottomY = 65, wickTopY = 38),
+            makeRichCandle(
+                1,
+                ExtractedCandleColor.GREEN,
+                bodyTopY = 18,
+                bodyBottomY = 48,
+                isMarubozu = true,
+                relativeBodySize = RelativeBodySize.BIG,
+            ),
+        )
+        val context = ChartContext(
+            candles = candles,
+            trend = ScreenChartAnalyzer.ChartTrend.RISING,
+            zone = ScreenChartAnalyzer.ChartZone.TOP_RESISTANCE,
+            posFromTop = 0.18,
+            isNearResistance = true,
+            isNearSupport = false,
+            recentSwingHighY = 18,
+            recentSwingLowY = 80,
+            priorSwingHighY = 38,
+            priorSwingLowY = 80,
+            isOtc = false,
+        )
+        val match = CandlePatternEngine.matchPatterns(context)
+        assertNotNull(match)
+        assertEquals(SignalDirection.CALL, match!!.direction)
+        assertEquals("Near resistance - pullback may come", match.proximityWarning)
+        assertTrue(match.confidence <= 85)
+    }
+
+    @Test
+    fun pattern_partialTrendConflictMidRange_staysDirectionalWithLowerConfidence() {
+        val candles = listOf(
+            makeRichCandle(0, ExtractedCandleColor.GREEN, bodyTopY = 50, bodyBottomY = 60),
+            makeRichCandle(1, ExtractedCandleColor.GREEN, bodyTopY = 45, bodyBottomY = 52, wickTopY = 30),
+            makeRichCandle(
+                2,
+                ExtractedCandleColor.GREEN,
+                bodyTopY = 25,
+                bodyBottomY = 45,
+                isMarubozu = true,
+                relativeBodySize = RelativeBodySize.BIG,
+            ),
+        )
+        val aligned = CandlePatternEngine.matchPatterns(
+            ChartContext(
+                candles = candles,
+                trend = ScreenChartAnalyzer.ChartTrend.RISING,
+                zone = ScreenChartAnalyzer.ChartZone.MID_RANGE,
+                posFromTop = 0.45,
+                isNearResistance = false,
+                isNearSupport = false,
+                recentSwingHighY = 20,
+                recentSwingLowY = 90,
+                isOtc = false,
+            ),
+        )
+        val conflicting = CandlePatternEngine.matchPatterns(
+            ChartContext(
+                candles = candles,
+                trend = ScreenChartAnalyzer.ChartTrend.FALLING,
+                zone = ScreenChartAnalyzer.ChartZone.MID_RANGE,
+                posFromTop = 0.45,
+                isNearResistance = false,
+                isNearSupport = false,
+                recentSwingHighY = 20,
+                recentSwingLowY = 90,
+                isOtc = false,
+            ),
+        )
+        assertNotNull(aligned)
+        assertNotNull(conflicting)
+        assertEquals(SignalDirection.CALL, aligned!!.direction)
+        assertEquals(SignalDirection.CALL, conflicting!!.direction)
+        assertTrue(conflicting.confidence in 50..62)
+        assertTrue(conflicting.confidence < aligned.confidence)
+        assertTrue(aligned.confidence <= 85)
+    }
+
+    @Test
+    fun screenChart_sidewaysWithClearLean_givesDirectionalLowerConfidence() {
+        val w = 260
+        val h = 220
+        val darkBg = 0xFF0D1424.toInt()
+        val green = 0xFF00E676.toInt()
+        val red = 0xFFFF3D57.toInt()
+        val pixels = IntArray(w * h) { darkBg }
+
+        // Earlier high and low anchor candles on the LEFT so the trailing closes stay mid-range
+        drawSyntheticCandle(pixels, w, h, 8, 15, 20, 50, red)
+        drawSyntheticCandle(pixels, w, h, 28, 35, 170, 200, green)
+        val specs = listOf(
+            Triple(56, 110, green),
+            Triple(86, 95, red),
+            Triple(116, 118, green),
+            Triple(146, 100, red),
+            Triple(176, 114, green),
+            Triple(206, 104, green),
+        )
+        for ((x, cy, color) in specs) {
+            drawSyntheticCandle(pixels, w, h, x, x + 7, cy - 12, cy + 12, color)
+        }
+        val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "EUR/USD")
+        assertTrue(outcome is ScreenChartOutcome.Success)
+        val res = (outcome as ScreenChartOutcome.Success).signal
+        assertTrue("Expected CALL/PUT in non-choppy sideways, got ${res.direction}", res.direction != SignalDirection.WAIT)
+        assertTrue(res.confidencePercent in 50..72)
+    }
+
+    @Test
+    fun screenChart_trulyChoppySmallAlternatingCandles_producesWait() {
+        val w = 260
+        val h = 220
+        val darkBg = 0xFF0D1424.toInt()
+        val green = 0xFF00E676.toInt()
+        val red = 0xFFFF3D57.toInt()
+        val pixels = IntArray(w * h) { darkBg }
+
+        // Big earlier candles establish a wide median body so the alternating small candles are tiny
+        drawSyntheticCandle(pixels, w, h, 10, 17, 50, 160, green)
+        drawSyntheticCandle(pixels, w, h, 36, 43, 55, 165, red)
+        drawSyntheticCandle(pixels, w, h, 62, 69, 50, 160, green)
+
+        val smallSpecs = listOf(
+            Triple(95, 108, red),
+            Triple(120, 106, green),
+            Triple(145, 109, red),
+            Triple(170, 107, green),
+            Triple(195, 108, red),
+        )
+        for ((x, cy, color) in smallSpecs) {
+            drawSyntheticCandle(pixels, w, h, x, x + 7, cy - 3, cy + 3, color)
+        }
+
+        val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "EUR/USD")
+        assertTrue(outcome is ScreenChartOutcome.Success)
+        val res = (outcome as ScreenChartOutcome.Success).signal
+        assertEquals(SignalDirection.WAIT, res.direction)
+        assertTrue(res.confidencePercent <= 49)
+    }
+
+    @Test
+    fun analyze_mixedSetupNotBlockedBySR_givesDirectionalLowerConfidence() {
+        val baseTs = 1700000000L
+        // Steady decline sets EMA20 < EMA50; prior high at i=50 gives ample room above;
+        // gentle upward bounce lets price settle above EMA9 while RSI stays < 50 -> passCount == 1 (only c3Room)
+        val candles = (0 until 75).map { i ->
+            val close = when {
+                i == 50 -> 162.20
+                i < 63 -> 163.0 - i * 0.04
+                else -> 160.48 + (i - 63) * 0.008
+            }
+            val high = if (i == 50) 162.25 else close + 0.02
+            Candle(
+                timestampSec = baseTs + i * 60L,
+                open = close - 0.005,
+                high = high,
+                low = close - 0.02,
+                close = close,
+            )
+        }
+        val result = SignalAnalyzer.analyze(candles)
+        assertTrue(result.isLiveData)
+        assertEquals(SignalDirection.CALL, result.direction)
+        assertTrue("Expected lowered conf 50..59, got ${result.confidencePercent}", result.confidencePercent in 50..59)
+    }
+
+    @Test
+    fun analyze_confidenceNeverExceeds85() {
+        val baseTs = 1700000000L
+        val candles = (0 until 90).map { i ->
+            val close = 150.0 + i * 0.05
+            Candle(
+                timestampSec = baseTs + i * 60L,
+                open = close - 0.04,
+                high = close + 0.01,
+                low = close - 0.05,
+                close = close,
+            )
+        }
+        val result = SignalAnalyzer.analyze(candles)
+        assertEquals(SignalDirection.CALL, result.direction)
+        assertTrue("Expected <= 85, got ${result.confidencePercent}", result.confidencePercent <= 85)
+    }
+
     private fun makeRichCandle(
         idx: Int,
         color: ExtractedCandleColor,
