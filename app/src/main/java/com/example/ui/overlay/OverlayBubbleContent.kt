@@ -31,8 +31,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -95,9 +98,13 @@ fun OverlayBubbleRoot(
     isExpanded: Boolean,
     scanState: BubbleScanState,
     lastSignal: SignalResult?,
+    isAutoModeEnabled: Boolean = false,
+    isVoiceEnabled: Boolean = true,
     onBubbleTap: () -> Unit,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
+    onToggleAutoMode: () -> Unit = {},
+    onToggleVoice: () -> Unit = {},
     onPredict: () -> Unit,
 ) {
     QXSignalBubbleTheme {
@@ -106,14 +113,19 @@ fun OverlayBubbleRoot(
                 scanState = scanState,
                 lastSignal = lastSignal,
                 isScanning = scanState is BubbleScanState.Scanning,
+                isAutoModeEnabled = isAutoModeEnabled,
                 onTap = onBubbleTap,
             )
         } else {
             ExpandedSignalCard(
                 scanState = scanState,
                 lastSignal = lastSignal,
+                isAutoModeEnabled = isAutoModeEnabled,
+                isVoiceEnabled = isVoiceEnabled,
                 onMinimize = onMinimize,
                 onCloseService = onCloseService,
+                onToggleAutoMode = onToggleAutoMode,
+                onToggleVoice = onToggleVoice,
                 onPredict = onPredict,
             )
         }
@@ -125,6 +137,7 @@ private fun CollapsedBubbleView(
     scanState: BubbleScanState,
     lastSignal: SignalResult?,
     isScanning: Boolean,
+    isAutoModeEnabled: Boolean,
     onTap: () -> Unit,
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "bubble_pulse")
@@ -197,6 +210,7 @@ private fun CollapsedBubbleView(
                         lastSignal?.direction == SignalDirection.CALL -> "CALL"
                         lastSignal?.direction == SignalDirection.PUT -> "PUT"
                         lastSignal?.direction == SignalDirection.WAIT -> "WAIT"
+                        isAutoModeEnabled -> "AUTO"
                         else -> "OCR"
                     },
                     fontFamily = JetBrainsMonoFontFamily,
@@ -206,6 +220,17 @@ private fun CollapsedBubbleView(
                 )
             }
         }
+        if (isAutoModeEnabled) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(QxGreen)
+                    .border(1.dp, QxNavyDeep, CircleShape),
+            )
+        }
     }
 }
 
@@ -213,8 +238,12 @@ private fun CollapsedBubbleView(
 private fun ExpandedSignalCard(
     scanState: BubbleScanState,
     lastSignal: SignalResult?,
+    isAutoModeEnabled: Boolean,
+    isVoiceEnabled: Boolean,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
+    onToggleAutoMode: () -> Unit,
+    onToggleVoice: () -> Unit,
     onPredict: () -> Unit,
 ) {
     Surface(
@@ -307,6 +336,15 @@ private fun ExpandedSignalCard(
 
             HorizontalDivider(color = QxBorderSubtle, thickness = 1.dp)
 
+            OverlayModeToggleRow(
+                isAutoModeEnabled = isAutoModeEnabled,
+                isVoiceEnabled = isVoiceEnabled,
+                onToggleAutoMode = onToggleAutoMode,
+                onToggleVoice = onToggleVoice,
+            )
+
+            HorizontalDivider(color = QxBorderSubtle, thickness = 1.dp)
+
             // Main scrollable card body
             Column(
                 modifier = Modifier
@@ -344,6 +382,113 @@ private fun ExpandedSignalCard(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayModeToggleRow(
+    isAutoModeEnabled: Boolean,
+    isVoiceEnabled: Boolean,
+    onToggleAutoMode: () -> Unit,
+    onToggleVoice: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(QxNavyCard.copy(alpha = 0.7f))
+            .padding(horizontal = 10.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val autoAccent = if (isAutoModeEnabled) QxGreen else QxTextSecondary
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("overlay_auto_toggle")
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleAutoMode),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(9.dp),
+                color = if (isAutoModeEnabled) QxGreen.copy(alpha = 0.16f) else QxNavyElevated,
+                border = BorderStroke(
+                    1.dp,
+                    if (isAutoModeEnabled) QxGreen.copy(alpha = 0.65f) else QxBorderSubtle,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoMode,
+                        contentDescription = if (isAutoModeEnabled) "Disable auto mode" else "Enable auto mode",
+                        tint = autoAccent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (isAutoModeEnabled) "AUTO ON" else "AUTO OFF",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = autoAccent,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        val voiceAccent = if (isVoiceEnabled) QxCyan else QxTextSecondary
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("overlay_voice_toggle")
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(onClick = onToggleVoice),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(9.dp),
+                color = if (isVoiceEnabled) QxCyan.copy(alpha = 0.16f) else QxNavyElevated,
+                border = BorderStroke(
+                    1.dp,
+                    if (isVoiceEnabled) QxCyan.copy(alpha = 0.65f) else QxBorderSubtle,
+                ),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isVoiceEnabled) {
+                            Icons.AutoMirrored.Rounded.VolumeUp
+                        } else {
+                            Icons.AutoMirrored.Rounded.VolumeOff
+                        },
+                        contentDescription = if (isVoiceEnabled) "Mute voice alerts" else "Enable voice alerts",
+                        tint = voiceAccent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (isVoiceEnabled) "VOICE ON" else "VOICE OFF",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = voiceAccent,
+                        maxLines = 1,
+                    )
                 }
             }
         }

@@ -22,4 +22,10 @@
     <string name="notification_title">QX Signal Bubble Active</string>
     <string name="notification_text">Open Quotex, tap the bubble, and tap PREDICT to scan the chart.</string>
     <string name="notification_stop_action">Stop Bubble</string>
+    <string name="auto_mode_card_title">Auto Mode &amp; Voice</string>
+    <string name="auto_mode_card_desc">Watches the active screen-share session and updates the chart signal every ~5 seconds without re-asking permission.</string>
+    <string name="auto_mode_toggle_label">Auto Mode (every 5s)</string>
+    <string name="auto_mode_toggle_hint">Scans automatically while the bubble is active</string>
+    <string name="voice_toggle_label">Voice Alerts</string>
+    <string name="voice_toggle_hint">Speaks UP / DOWN with confidence on new signals</string>
 </resources>

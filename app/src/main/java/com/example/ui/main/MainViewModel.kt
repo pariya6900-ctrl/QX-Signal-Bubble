@@ -24,11 +24,21 @@ data class PermissionUiState(
 
 class MainViewModel : ViewModel() {
     val isServiceRunning: StateFlow<Boolean> = BubbleStateHolder.isServiceRunning
+    val isAutoModeEnabled: StateFlow<Boolean> = BubbleStateHolder.isAutoModeEnabled
+    val isVoiceEnabled: StateFlow<Boolean> = BubbleStateHolder.isVoiceEnabled
     val lastSignal: StateFlow<SignalResult?> = BubbleStateHolder.lastSignal
     val screenConsentStatus: StateFlow<ScreenConsentStatus> = ScreenCaptureStore.consentStatus
 
     private val _permissions = MutableStateFlow(PermissionUiState())
     val permissions: StateFlow<PermissionUiState> = _permissions.asStateFlow()
+
+    fun setAutoModeEnabled(enabled: Boolean) {
+        BubbleStateHolder.setAutoModeEnabled(enabled)
+    }
+
+    fun setVoiceEnabled(enabled: Boolean) {
+        BubbleStateHolder.setVoiceEnabled(enabled)
+    }
 
     fun refreshPermissions(context: Context) {
         val overlayGranted = Settings.canDrawOverlays(context)

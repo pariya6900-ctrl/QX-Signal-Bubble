@@ -24,8 +24,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ShowChart
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.Info
@@ -34,16 +38,18 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.automirrored.rounded.ShowChart
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -85,6 +91,8 @@ import java.util.Locale
 @Composable
 fun MainScreen(
     isServiceRunning: Boolean,
+    isAutoModeEnabled: Boolean = false,
+    isVoiceEnabled: Boolean = true,
     permissions: PermissionUiState,
     screenConsentStatus: ScreenConsentStatus,
     lastSignal: SignalResult?,
@@ -93,6 +101,8 @@ fun MainScreen(
     onGrantOverlayPermissionClick: () -> Unit,
     onRequestNotificationPermissionClick: () -> Unit,
     onRequestScreenCaptureClick: () -> Unit,
+    onToggleAutoMode: (Boolean) -> Unit = {},
+    onToggleVoice: (Boolean) -> Unit = {},
 ) {
     Scaffold(
         containerColor = QxNavyDeep,
@@ -139,6 +149,13 @@ fun MainScreen(
                 ScreenAnalysisCard(
                     consentStatus = screenConsentStatus,
                     onRequestScreenCaptureClick = onRequestScreenCaptureClick,
+                )
+
+                AutoModeCard(
+                    isAutoModeEnabled = isAutoModeEnabled,
+                    isVoiceEnabled = isVoiceEnabled,
+                    onToggleAutoMode = onToggleAutoMode,
+                    onToggleVoice = onToggleVoice,
                 )
 
                 PrimaryControlSection(
@@ -620,6 +637,158 @@ private fun ScreenAnalysisCard(
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoModeCard(
+    isAutoModeEnabled: Boolean,
+    isVoiceEnabled: Boolean,
+    onToggleAutoMode: (Boolean) -> Unit,
+    onToggleVoice: (Boolean) -> Unit,
+) {
+    val autoColor = if (isAutoModeEnabled) QxGreen else QxTextSecondary
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("auto_mode_card"),
+        shape = RoundedCornerShape(18.dp),
+        color = QxNavySurface,
+        border = BorderStroke(
+            1.dp,
+            if (isAutoModeEnabled) QxGreen.copy(alpha = 0.5f) else QxBorderSubtle,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoMode,
+                        contentDescription = null,
+                        tint = autoColor,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.auto_mode_card_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = QxTextPrimary,
+                    )
+                }
+
+                Surface(
+                    color = autoColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = if (isAutoModeEnabled) "AUTO ON" else "AUTO OFF",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = autoColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.auto_mode_card_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = QxTextSecondary,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.auto_mode_toggle_label),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = QxTextPrimary,
+                    )
+                    Text(
+                        text = stringResource(R.string.auto_mode_toggle_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = QxTextSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = isAutoModeEnabled,
+                    onCheckedChange = onToggleAutoMode,
+                    modifier = Modifier.testTag("auto_mode_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = QxNavyDeep,
+                        checkedTrackColor = QxGreen,
+                        uncheckedThumbColor = QxTextSecondary,
+                        uncheckedTrackColor = QxNavyCard,
+                        uncheckedBorderColor = QxBorderSubtle,
+                    ),
+                )
+            }
+
+            HorizontalDivider(color = QxBorderSubtle, thickness = 1.dp)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isVoiceEnabled) {
+                            Icons.AutoMirrored.Rounded.VolumeUp
+                        } else {
+                            Icons.AutoMirrored.Rounded.VolumeOff
+                        },
+                        contentDescription = null,
+                        tint = if (isVoiceEnabled) QxCyan else QxTextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.voice_toggle_label),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = QxTextPrimary,
+                        )
+                        Text(
+                            text = stringResource(R.string.voice_toggle_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = QxTextSecondary,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = isVoiceEnabled,
+                    onCheckedChange = onToggleVoice,
+                    modifier = Modifier.testTag("voice_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = QxNavyDeep,
+                        checkedTrackColor = QxCyan,
+                        uncheckedThumbColor = QxTextSecondary,
+                        uncheckedTrackColor = QxNavyCard,
+                        uncheckedBorderColor = QxBorderSubtle,
+                    ),
+                )
             }
         }
     }

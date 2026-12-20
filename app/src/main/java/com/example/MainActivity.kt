@@ -49,6 +49,8 @@ class MainActivity : ComponentActivity() {
             val lifecycleOwner = LocalLifecycleOwner.current
 
             val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
+            val isAutoModeEnabled by viewModel.isAutoModeEnabled.collectAsStateWithLifecycle()
+            val isVoiceEnabled by viewModel.isVoiceEnabled.collectAsStateWithLifecycle()
             val permissions by viewModel.permissions.collectAsStateWithLifecycle()
             val screenConsentStatus by viewModel.screenConsentStatus.collectAsStateWithLifecycle()
             val lastSignal by viewModel.lastSignal.collectAsStateWithLifecycle()
@@ -129,6 +131,8 @@ class MainActivity : ComponentActivity() {
             QXSignalBubbleTheme {
                 MainScreen(
                     isServiceRunning = isServiceRunning,
+                    isAutoModeEnabled = isAutoModeEnabled,
+                    isVoiceEnabled = isVoiceEnabled,
                     permissions = permissions,
                     screenConsentStatus = screenConsentStatus,
                     lastSignal = lastSignal,
@@ -160,6 +164,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onRequestScreenCaptureClick = {
                         requestMediaProjectionConsent(startBubbleAfter = false)
+                    },
+                    onToggleAutoMode = { enabled ->
+                        viewModel.setAutoModeEnabled(enabled)
+                    },
+                    onToggleVoice = { enabled ->
+                        viewModel.setVoiceEnabled(enabled)
                     },
                 )
             }

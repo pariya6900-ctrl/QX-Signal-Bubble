@@ -51,14 +51,18 @@ import com.example.data.BubbleStateHolder
 import com.example.data.ScreenCaptureOutcome
 import com.example.data.ScreenCaptureStore
 import com.example.data.ScreenCaptureToken
+import com.example.domain.VoiceAnnouncementPolicy
+import com.example.model.SignalResult
 import com.example.ui.overlay.OverlayBubbleRoot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -98,11 +102,18 @@ class FloatingBubbleService : Service() {
     @Volatile
     private var isStoppingService = false
 
+    // Auto Mode (5s periodic chart scan) & TextToSpeech voice announcements
+    private val voicePolicy = VoiceAnnouncementPolicy()
+    private var voiceSpeaker: SignalVoiceSpeaker? = null
+    private var autoScanJob: Job? = null
+    private var autoObserversStarted = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        initVoiceAndObservers()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -112,12 +123,14 @@ class FloatingBubbleService : Service() {
         }
 
         if (!Settings.canDrawOverlays(this)) {
+            stopAutoModeAndVoice()
             BubbleStateHolder.setServiceRunning(false)
             stopSelf()
             return START_NOT_STICKY
         }
 
         isStoppingService = false
+        initVoiceAndObservers()
         createNotificationChannel()
         startServiceForeground(includeMediaProjection = hasActiveProjectionSession())
 
@@ -144,6 +157,7 @@ class FloatingBubbleService : Service() {
 
     override fun onDestroy() {
         isStoppingService = true
+        stopAutoModeAndVoice()
         releaseProjectionSession(byUser = true, stopProjection = true)
         removeOverlaySafely()
         overlayOwners?.destroy()
@@ -151,6 +165,72 @@ class FloatingBubbleService : Service() {
         serviceScope.cancel()
         BubbleStateHolder.setServiceRunning(false)
         super.onDestroy()
+    }
+
+    private fun initVoiceAndObservers() {
+        if (voiceSpeaker == null) {
+            voiceSpeaker = SignalVoiceSpeaker(this)
+        }
+        BubbleStateHolder.setVoiceAnnouncementListener { signal ->
+            handleVoiceAnnouncement(signal)
+        }
+        if (autoObserversStarted) return
+        autoObserversStarted = true
+
+        serviceScope.launch {
+            BubbleStateHolder.isAutoModeEnabled.collectLatest { enabled ->
+                if (enabled && !isStoppingService) {
+                    startAutoScanLoop()
+                } else {
+                    stopAutoScanLoop()
+                }
+            }
+        }
+        serviceScope.launch {
+            BubbleStateHolder.isVoiceEnabled.collectLatest { enabled ->
+                if (!enabled) {
+                    voiceSpeaker?.stop()
+                }
+            }
+        }
+    }
+
+    private fun handleVoiceAnnouncement(signal: SignalResult) {
+        if (isStoppingService || !BubbleStateHolder.isVoiceEnabled.value) return
+        val phrase = voicePolicy.evaluate(signal) ?: return
+        voiceSpeaker?.speak(phrase)
+    }
+
+    private fun startAutoScanLoop() {
+        if (autoScanJob?.isActive == true) return
+        autoScanJob = serviceScope.launch {
+            while (isActive && !isStoppingService && BubbleStateHolder.isAutoModeEnabled.value) {
+                if (BubbleStateHolder.isServiceRunning.value) {
+                    BubbleStateHolder.runAutoScanCycle(
+                        captureScreenFrame = {
+                            captureSingleScreenFrame(
+                                allowConsentPrompt = false,
+                                hideOverlay = isCurrentlyExpanded,
+                            )
+                        },
+                    )
+                }
+                delay(BubbleStateHolder.AUTO_SCAN_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopAutoScanLoop() {
+        autoScanJob?.cancel()
+        autoScanJob = null
+    }
+
+    private fun stopAutoModeAndVoice() {
+        stopAutoScanLoop()
+        BubbleStateHolder.setVoiceAnnouncementListener(null)
+        voicePolicy.reset()
+        voiceSpeaker?.shutdown()
+        voiceSpeaker = null
     }
 
     private fun startServiceForeground(includeMediaProjection: Boolean) {
@@ -170,6 +250,7 @@ class FloatingBubbleService : Service() {
 
     private fun stopBubbleService() {
         isStoppingService = true
+        stopAutoModeAndVoice()
         BubbleStateHolder.setServiceRunning(false)
         releaseProjectionSession(byUser = true, stopProjection = true)
         removeOverlaySafely()
@@ -255,18 +336,33 @@ class FloatingBubbleService : Service() {
                 val isExpanded by BubbleStateHolder.isExpanded.collectAsStateWithLifecycle()
                 val scanState by BubbleStateHolder.scanState.collectAsStateWithLifecycle()
                 val lastSignal by BubbleStateHolder.lastSignal.collectAsStateWithLifecycle()
+                val isAutoModeEnabled by BubbleStateHolder.isAutoModeEnabled.collectAsStateWithLifecycle()
+                val isVoiceEnabled by BubbleStateHolder.isVoiceEnabled.collectAsStateWithLifecycle()
 
                 OverlayBubbleRoot(
                     isExpanded = isExpanded,
                     scanState = scanState,
                     lastSignal = lastSignal,
+                    isAutoModeEnabled = isAutoModeEnabled,
+                    isVoiceEnabled = isVoiceEnabled,
                     onBubbleTap = { BubbleStateHolder.setExpanded(true) },
                     onMinimize = { BubbleStateHolder.setExpanded(false) },
                     onCloseService = { stopBubbleService() },
+                    onToggleAutoMode = {
+                        BubbleStateHolder.setAutoModeEnabled(!isAutoModeEnabled)
+                    },
+                    onToggleVoice = {
+                        BubbleStateHolder.setVoiceEnabled(!isVoiceEnabled)
+                    },
                     onPredict = {
                         BubbleStateHolder.triggerPredict(
                             scope = serviceScope,
-                            captureScreenFrame = { captureSingleScreenFrame() },
+                            captureScreenFrame = {
+                                captureSingleScreenFrame(
+                                    allowConsentPrompt = true,
+                                    hideOverlay = true,
+                                )
+                            },
                         )
                     },
                 )
@@ -306,17 +402,31 @@ class FloatingBubbleService : Service() {
      * Requests screen capture permission ONLY when no active projection exists or after
      * the system stopped it via MediaProjection.Callback.onStop().
      */
-    private suspend fun captureSingleScreenFrame(): ScreenCaptureOutcome =
+    private suspend fun captureSingleScreenFrame(
+        allowConsentPrompt: Boolean = true,
+        hideOverlay: Boolean = true,
+    ): ScreenCaptureOutcome =
         withContext(Dispatchers.Main.immediate) {
             val projectionManager =
                 getSystemService(MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
                     ?: return@withContext ScreenCaptureOutcome.Failed("MediaProjection unavailable")
 
-            setOverlayHiddenForCapture(true)
+            if (!hasActiveProjectionSession()) {
+                if (!allowConsentPrompt && !ScreenCaptureStore.hasValidToken()) {
+                    return@withContext ScreenCaptureOutcome.Failed("projection inactive")
+                }
+            }
+
+            if (hideOverlay) {
+                setOverlayHiddenForCapture(true)
+            }
             try {
                 if (!hasActiveProjectionSession()) {
                     var startResult = startOrReuseProjectionFromToken(projectionManager)
                     if (startResult is SessionStartResult.NeedsConsent) {
+                        if (!allowConsentPrompt) {
+                            return@withContext ScreenCaptureOutcome.Failed("projection inactive")
+                        }
                         val granted = ScreenCaptureStore.requestFreshConsentViaTrampoline(
                             this@FloatingBubbleService,
                         )
@@ -338,9 +448,14 @@ class FloatingBubbleService : Service() {
                     resizeProjectionIfActive()
                 }
 
-                // Wait for compositor to render the underlying chart cleanly without the floating card
-                val beforeSeq = frameCounter.get()
-                delay(220L)
+                // Wait for compositor to render the underlying chart cleanly when the overlay was hidden
+                val beforeSeq = if (hideOverlay) {
+                    val seq = frameCounter.get()
+                    delay(220L)
+                    seq
+                } else {
+                    0L
+                }
 
                 val bitmap = grabLatestNonBlankBitmap(afterSeq = beforeSeq)
                 if (bitmap != null) {
@@ -349,7 +464,9 @@ class FloatingBubbleService : Service() {
                     ScreenCaptureOutcome.Failed("capture failed (timeout waiting for frame)")
                 }
             } finally {
-                setOverlayHiddenForCapture(false)
+                if (hideOverlay) {
+                    setOverlayHiddenForCapture(false)
+                }
             }
         }
 
