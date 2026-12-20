@@ -14,6 +14,7 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -51,6 +52,7 @@ import com.example.data.ScreenCaptureOutcome
 import com.example.data.ScreenCaptureStore
 import com.example.data.ScreenCaptureToken
 import com.example.ui.overlay.OverlayBubbleRoot
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,12 +60,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.resume
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.hypot
 import kotlin.math.min
 
@@ -78,6 +77,26 @@ class FloatingBubbleService : Service() {
     private var savedBubbleX = 36
     private var savedBubbleY = 260
     private var isCurrentlyExpanded = false
+
+    // Persistent screen capture session kept alive until Stop button or system onStop()
+    private val sessionLock = Any()
+    private var activeProjection: MediaProjection? = null
+    private var activeCallback: MediaProjection.Callback? = null
+    private var activeVirtualDisplay: VirtualDisplay? = null
+    private var activeImageReader: ImageReader? = null
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+    private var currentCapWidth = 0
+    private var currentCapHeight = 0
+    private var currentDensityDpi = 0
+    private var latestImage: Image? = null
+    private val frameCounter = AtomicLong(0L)
+
+    @Volatile
+    private var pendingFrameWaiter: CompletableDeferred<Long>? = null
+
+    @Volatile
+    private var isStoppingService = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -98,22 +117,34 @@ class FloatingBubbleService : Service() {
             return START_NOT_STICKY
         }
 
+        isStoppingService = false
         createNotificationChannel()
-        startServiceForeground(includeMediaProjection = false)
+        startServiceForeground(includeMediaProjection = hasActiveProjectionSession())
 
         if (overlayContainer == null) {
             setupOverlayWindow()
         }
         BubbleStateHolder.setServiceRunning(true)
+
+        if (!hasActiveProjectionSession() && ScreenCaptureStore.hasValidToken()) {
+            val projectionManager =
+                getSystemService(MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+            if (projectionManager != null) {
+                startOrReuseProjectionFromToken(projectionManager)
+            }
+        }
         return START_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         clampAndUpdateCurrentPosition()
+        resizeProjectionIfActive()
     }
 
     override fun onDestroy() {
+        isStoppingService = true
+        releaseProjectionSession(byUser = true, stopProjection = true)
         removeOverlaySafely()
         overlayOwners?.destroy()
         overlayOwners = null
@@ -138,7 +169,9 @@ class FloatingBubbleService : Service() {
     }
 
     private fun stopBubbleService() {
+        isStoppingService = true
         BubbleStateHolder.setServiceRunning(false)
+        releaseProjectionSession(byUser = true, stopProjection = true)
         removeOverlaySafely()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -258,10 +291,20 @@ class FloatingBubbleService : Service() {
         }
     }
 
+    private sealed interface SessionStartResult {
+        data object Ready : SessionStartResult
+        data object NeedsConsent : SessionStartResult
+        data class Failed(val reason: String) : SessionStartResult
+    }
+
+    private fun hasActiveProjectionSession(): Boolean = synchronized(sessionLock) {
+        activeProjection != null && activeVirtualDisplay != null && activeImageReader != null
+    }
+
     /**
-     * Ensures valid MediaProjection consent (requesting fresh consent via transparent trampoline if
-     * missing or already consumed on Android 14+), hides the overlay card during capture, captures
-     * a single non-blank frame, stops the projection cleanly, and restores the overlay.
+     * Reuses the persistent MediaProjection + VirtualDisplay + ImageReader session.
+     * Requests screen capture permission ONLY when no active projection exists or after
+     * the system stopped it via MediaProjection.Callback.onStop().
      */
     private suspend fun captureSingleScreenFrame(): ScreenCaptureOutcome =
         withContext(Dispatchers.Main.immediate) {
@@ -271,188 +314,383 @@ class FloatingBubbleService : Service() {
 
             setOverlayHiddenForCapture(true)
             try {
-                var token = ScreenCaptureStore.peekToken()
-                if (token == null) {
-                    val granted = ScreenCaptureStore.requestFreshConsentViaTrampoline(this@FloatingBubbleService)
-                    if (!granted) {
-                        return@withContext ScreenCaptureOutcome.Failed("permission denied")
+                if (!hasActiveProjectionSession()) {
+                    var startResult = startOrReuseProjectionFromToken(projectionManager)
+                    if (startResult is SessionStartResult.NeedsConsent) {
+                        val granted = ScreenCaptureStore.requestFreshConsentViaTrampoline(
+                            this@FloatingBubbleService,
+                        )
+                        if (!granted) {
+                            return@withContext ScreenCaptureOutcome.Failed("permission denied")
+                        }
+                        startResult = startOrReuseProjectionFromToken(projectionManager)
                     }
-                    token = ScreenCaptureStore.peekToken()
-                        ?: return@withContext ScreenCaptureOutcome.Failed("permission denied")
+                    when (startResult) {
+                        is SessionStartResult.Ready -> Unit
+                        is SessionStartResult.NeedsConsent -> {
+                            return@withContext ScreenCaptureOutcome.Failed("capture rejected by system")
+                        }
+                        is SessionStartResult.Failed -> {
+                            return@withContext ScreenCaptureOutcome.Failed(startResult.reason)
+                        }
+                    }
+                } else {
+                    resizeProjectionIfActive()
                 }
 
                 // Wait for compositor to render the underlying chart cleanly without the floating card
-                delay(240L)
+                val beforeSeq = frameCounter.get()
+                delay(220L)
 
-                val firstAttempt = attemptSingleFrameCapture(projectionManager, token)
-                if (firstAttempt is SingleCaptureResult.Success) {
-                    return@withContext ScreenCaptureOutcome.Captured(firstAttempt.bitmap)
+                val bitmap = grabLatestNonBlankBitmap(afterSeq = beforeSeq)
+                if (bitmap != null) {
+                    ScreenCaptureOutcome.Captured(bitmap)
+                } else {
+                    ScreenCaptureOutcome.Failed("capture failed (timeout waiting for frame)")
                 }
-
-                // If Android 14+ invalidated/consumed the token, automatically request fresh consent once
-                if (firstAttempt is SingleCaptureResult.TokenRejected) {
-                    ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
-                    val reGranted = ScreenCaptureStore.requestFreshConsentViaTrampoline(this@FloatingBubbleService)
-                    if (!reGranted) {
-                        return@withContext ScreenCaptureOutcome.Failed("permission denied")
-                    }
-                    val freshToken = ScreenCaptureStore.peekToken()
-                        ?: return@withContext ScreenCaptureOutcome.Failed("permission denied")
-
-                    delay(240L)
-                    return@withContext when (val retry = attemptSingleFrameCapture(projectionManager, freshToken)) {
-                        is SingleCaptureResult.Success -> ScreenCaptureOutcome.Captured(retry.bitmap)
-                        is SingleCaptureResult.TokenRejected -> ScreenCaptureOutcome.Failed("capture rejected by system")
-                        is SingleCaptureResult.Failed -> ScreenCaptureOutcome.Failed(retry.reason)
-                    }
-                }
-
-                val reason = (firstAttempt as SingleCaptureResult.Failed).reason
-                ScreenCaptureOutcome.Failed(reason)
             } finally {
                 setOverlayHiddenForCapture(false)
             }
         }
 
-    private sealed interface SingleCaptureResult {
-        data class Success(val bitmap: Bitmap) : SingleCaptureResult
-        data object TokenRejected : SingleCaptureResult
-        data class Failed(val reason: String) : SingleCaptureResult
-    }
-
-    private suspend fun attemptSingleFrameCapture(
+    /**
+     * Starts a single continuous MediaProjection + VirtualDisplay + ImageReader session from
+     * a pending consent token, upgrading the foreground service to mediaProjection first as
+     * required on Android 14+.
+     */
+    private fun startOrReuseProjectionFromToken(
         projectionManager: MediaProjectionManager,
-        token: ScreenCaptureToken,
-    ): SingleCaptureResult {
-        var projection: MediaProjection? = null
+    ): SessionStartResult {
+        if (hasActiveProjectionSession()) {
+            resizeProjectionIfActive()
+            return SessionStartResult.Ready
+        }
+
+        val token: ScreenCaptureToken = ScreenCaptureStore.peekToken()
+            ?: return SessionStartResult.NeedsConsent
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                startServiceForeground(includeMediaProjection = true)
+            } catch (_: SecurityException) {
+                ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+                return SessionStartResult.NeedsConsent
+            }
+        }
+
+        val projection = try {
+            projectionManager.getMediaProjection(token.resultCode, token.data)
+        } catch (_: SecurityException) {
+            downgradeForegroundIfIdle()
+            ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+            return SessionStartResult.NeedsConsent
+        } catch (_: IllegalStateException) {
+            downgradeForegroundIfIdle()
+            ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+            return SessionStartResult.NeedsConsent
+        }
+
+        if (projection == null) {
+            downgradeForegroundIfIdle()
+            ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+            return SessionStartResult.NeedsConsent
+        }
+
+        val thread = HandlerThread("qx_screen_capture").apply { start() }
+        val handler = Handler(thread.looper)
+        val (capWidth, capHeight, densityDpi) = getCaptureDimensions()
+        var reader: ImageReader? = null
+        var callback: MediaProjection.Callback? = null
         var virtualDisplay: VirtualDisplay? = null
-        var imageReader: ImageReader? = null
-        var projectionCallback: MediaProjection.Callback? = null
-        val captureThread = HandlerThread("qx_screen_capture").apply { start() }
-        val captureHandler = Handler(captureThread.looper)
 
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                try {
-                    startServiceForeground(includeMediaProjection = true)
-                } catch (_: SecurityException) {
-                    return SingleCaptureResult.TokenRejected
-                }
-            }
-
-            projection = try {
-                projectionManager.getMediaProjection(token.resultCode, token.data)
-            } catch (_: SecurityException) {
-                return SingleCaptureResult.TokenRejected
-            } catch (_: IllegalStateException) {
-                return SingleCaptureResult.TokenRejected
-            }
-
-            if (projection == null) {
-                return SingleCaptureResult.TokenRejected
-            }
-
-            val (capWidth, capHeight, densityDpi) = getCaptureDimensions()
-            imageReader = ImageReader.newInstance(
-                capWidth,
-                capHeight,
-                PixelFormat.RGBA_8888,
-                3,
-            )
+            reader = ImageReader.newInstance(capWidth, capHeight, PixelFormat.RGBA_8888, 3)
 
             // Register callback BEFORE createVirtualDisplay (required on Android 14+)
-            val callback = object : MediaProjection.Callback() {
+            callback = object : MediaProjection.Callback() {
                 override fun onStop() {
-                    // Clean shutdown hook
+                    val isCurrent = synchronized(sessionLock) {
+                        activeProjection === projection
+                    }
+                    if (isCurrent) {
+                        releaseProjectionSession(byUser = false, stopProjection = false)
+                        serviceScope.launch(Dispatchers.Main.immediate) {
+                            if (BubbleStateHolder.isServiceRunning.value && !isStoppingService) {
+                                try {
+                                    startServiceForeground(includeMediaProjection = false)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            projectionCallback = callback
-            projection.registerCallback(callback, captureHandler)
+            projection.registerCallback(callback, handler)
 
-            virtualDisplay = try {
-                projection.createVirtualDisplay(
-                    "QXChartCapture",
-                    capWidth,
-                    capHeight,
-                    densityDpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    imageReader.surface,
-                    null,
-                    captureHandler,
-                )
-            } catch (_: SecurityException) {
-                return SingleCaptureResult.TokenRejected
+            synchronized(sessionLock) {
+                activeProjection = projection
+                activeCallback = callback
+                activeImageReader = reader
+                captureThread = thread
+                captureHandler = handler
+                currentCapWidth = capWidth
+                currentCapHeight = capHeight
+                currentDensityDpi = densityDpi
+                frameCounter.set(0L)
             }
 
-            val captured = withTimeoutOrNull(2600L) {
-                awaitSingleBitmap(imageReader, captureHandler, capWidth, capHeight)
+            attachContinuousFrameListener(reader, handler)
+
+            virtualDisplay = projection.createVirtualDisplay(
+                "QXChartCapture",
+                capWidth,
+                capHeight,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler,
+            )
+
+            if (virtualDisplay == null) {
+                releaseProjectionSession(byUser = false, stopProjection = true)
+                downgradeForegroundIfIdle()
+                return SessionStartResult.Failed("failed to create virtual display")
             }
 
-            if (captured != null) {
-                SingleCaptureResult.Success(captured)
-            } else {
-                SingleCaptureResult.Failed("capture failed (timeout waiting for frame)")
+            synchronized(sessionLock) {
+                activeVirtualDisplay = virtualDisplay
             }
-        } catch (e: SecurityException) {
-            SingleCaptureResult.TokenRejected
+            ScreenCaptureStore.setProjectionActive()
+            SessionStartResult.Ready
+        } catch (_: SecurityException) {
+            releasePartialSetup(projection, callback, virtualDisplay, reader, thread)
+            downgradeForegroundIfIdle()
+            ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+            SessionStartResult.NeedsConsent
         } catch (e: Exception) {
-            SingleCaptureResult.Failed("capture failed (${e.javaClass.simpleName})")
-        } finally {
-            try {
-                virtualDisplay?.release()
-            } catch (_: Exception) {
-            }
-            try {
-                imageReader?.setOnImageAvailableListener(null, null)
-                imageReader?.close()
-            } catch (_: Exception) {
-            }
-            try {
-                projectionCallback?.let { projection?.unregisterCallback(it) }
-                projection?.stop()
-            } catch (_: Exception) {
-            }
-            captureThread.quitSafely()
-            ScreenCaptureStore.onProjectionConsumed()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            releasePartialSetup(projection, callback, virtualDisplay, reader, thread)
+            downgradeForegroundIfIdle()
+            ScreenCaptureStore.invalidateToken(markNeedsRefresh = true)
+            SessionStartResult.Failed("capture failed (${e.javaClass.simpleName})")
+        }
+    }
+
+    private fun releasePartialSetup(
+        projection: MediaProjection?,
+        callback: MediaProjection.Callback?,
+        virtualDisplay: VirtualDisplay?,
+        reader: ImageReader?,
+        thread: HandlerThread?,
+    ) {
+        synchronized(sessionLock) {
+            if (activeProjection === projection) {
+                activeProjection = null
+                activeCallback = null
+                activeVirtualDisplay = null
+                activeImageReader = null
+                captureThread = null
+                captureHandler = null
+                currentCapWidth = 0
+                currentCapHeight = 0
+                currentDensityDpi = 0
                 try {
-                    startServiceForeground(includeMediaProjection = false)
+                    latestImage?.close()
                 } catch (_: Exception) {
                 }
+                latestImage = null
+            }
+        }
+        try {
+            virtualDisplay?.release()
+        } catch (_: Exception) {
+        }
+        try {
+            reader?.setOnImageAvailableListener(null, null)
+            reader?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            if (callback != null) {
+                projection?.unregisterCallback(callback)
+            }
+            projection?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            thread?.quitSafely()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun downgradeForegroundIfIdle() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            !hasActiveProjectionSession() &&
+            !isStoppingService
+        ) {
+            try {
+                startServiceForeground(includeMediaProjection = false)
+            } catch (_: Exception) {
             }
         }
     }
 
-    private suspend fun awaitSingleBitmap(
-        imageReader: ImageReader,
-        handler: Handler,
-        targetWidth: Int,
-        targetHeight: Int,
-    ): Bitmap? = suspendCancellableCoroutine { cont ->
-        val completed = AtomicBoolean(false)
-        val blankRetries = AtomicInteger(0)
+    private fun resizeProjectionIfActive() {
+        val (newW, newH, newDpi) = getCaptureDimensions()
+        val oldReaderToClose: ImageReader?
+        val oldImageToClose: Image?
 
-        imageReader.setOnImageAvailableListener({ reader ->
-            if (completed.get()) return@setOnImageAvailableListener
-            val image = try {
-                reader.acquireLatestImage()
+        var resizeFailed = false
+        synchronized(sessionLock) {
+            val vd = activeVirtualDisplay ?: return
+            val handler = captureHandler ?: return
+            if (activeProjection == null) return
+            if (currentCapWidth == newW && currentCapHeight == newH && activeImageReader != null) {
+                return
+            }
+
+            val newReader = try {
+                ImageReader.newInstance(newW, newH, PixelFormat.RGBA_8888, 3)
+            } catch (_: Exception) {
+                return
+            }
+
+            oldReaderToClose = activeImageReader
+            oldImageToClose = latestImage
+            latestImage = null
+            activeImageReader = newReader
+            currentCapWidth = newW
+            currentCapHeight = newH
+            currentDensityDpi = newDpi
+            attachContinuousFrameListener(newReader, handler)
+
+            try {
+                vd.resize(newW, newH, newDpi)
+                vd.setSurface(newReader.surface)
+            } catch (_: Exception) {
+                resizeFailed = true
+            }
+        }
+
+        try {
+            oldImageToClose?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            oldReaderToClose?.setOnImageAvailableListener(null, null)
+            oldReaderToClose?.close()
+        } catch (_: Exception) {
+        }
+
+        if (resizeFailed) {
+            releaseProjectionSession(byUser = false, stopProjection = true)
+            downgradeForegroundIfIdle()
+        }
+    }
+
+    private fun attachContinuousFrameListener(reader: ImageReader, handler: Handler) {
+        reader.setOnImageAvailableListener({ ir ->
+            val img = try {
+                ir.acquireLatestImage()
             } catch (_: Exception) {
                 null
             } ?: return@setOnImageAvailableListener
 
-            try {
-                val planes = image.planes
-                if (planes.isEmpty()) {
-                    image.close()
-                    return@setOnImageAvailableListener
+            var seq = 0L
+            var kept = false
+            synchronized(sessionLock) {
+                if (activeImageReader === ir) {
+                    val previous = latestImage
+                    latestImage = img
+                    kept = true
+                    try {
+                        previous?.close()
+                    } catch (_: Exception) {
+                    }
+                    seq = frameCounter.incrementAndGet()
                 }
+            }
+
+            if (!kept) {
+                try {
+                    img.close()
+                } catch (_: Exception) {
+                }
+                return@setOnImageAvailableListener
+            }
+
+            pendingFrameWaiter?.complete(seq)
+        }, handler)
+    }
+
+    private suspend fun grabLatestNonBlankBitmap(afterSeq: Long): Bitmap? {
+        var targetSeq = afterSeq
+        if (frameCounter.get() <= targetSeq) {
+            awaitNextFrame(targetSeq, timeoutMs = 700L)
+        }
+
+        var attempt = 0
+        while (attempt < 3) {
+            val bitmap = copyLatestImageToBitmap()
+            if (bitmap != null && !isMostlyBlankFrame(bitmap)) {
+                return bitmap
+            }
+            bitmap?.recycle()
+            if (attempt < 2) {
+                targetSeq = frameCounter.get()
+                val newSeq = awaitNextFrame(targetSeq, timeoutMs = 600L)
+                if (newSeq == null && !hasActiveProjectionSession()) {
+                    return null
+                }
+            }
+            attempt++
+        }
+        return null
+    }
+
+    private suspend fun awaitNextFrame(afterSeq: Long, timeoutMs: Long): Long? {
+        val waiter = CompletableDeferred<Long>()
+        pendingFrameWaiter = waiter
+        return try {
+            if (frameCounter.get() > afterSeq) {
+                frameCounter.get()
+            } else {
+                withTimeoutOrNull(timeoutMs) {
+                    waiter.await()
+                }
+            }
+        } finally {
+            if (pendingFrameWaiter === waiter) {
+                pendingFrameWaiter = null
+            }
+        }
+    }
+
+    private fun copyLatestImageToBitmap(): Bitmap? {
+        synchronized(sessionLock) {
+            var img = latestImage
+            if (img == null) {
+                val reader = activeImageReader ?: return null
+                img = try {
+                    reader.acquireLatestImage()
+                } catch (_: Exception) {
+                    null
+                } ?: return null
+                latestImage = img
+                frameCounter.incrementAndGet()
+            }
+
+            return try {
+                val planes = img.planes
+                if (planes.isEmpty()) return null
                 val plane = planes[0]
                 val buffer = plane.buffer
                 buffer.rewind()
-                if (!buffer.hasRemaining()) {
-                    image.close()
-                    return@setOnImageAvailableListener
-                }
+                if (!buffer.hasRemaining()) return null
+
+                val targetWidth = img.width
+                val targetHeight = img.height
+                if (targetWidth <= 0 || targetHeight <= 0) return null
 
                 val pixelStride = plane.pixelStride.coerceAtLeast(4)
                 val rowStride = plane.rowStride
@@ -465,42 +703,78 @@ class FloatingBubbleService : Service() {
                     Bitmap.Config.ARGB_8888,
                 )
                 rawBitmap.copyPixelsFromBuffer(buffer)
-                image.close()
 
-                val finalBitmap = if (paddedWidth != targetWidth) {
+                if (paddedWidth != targetWidth) {
                     val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, targetWidth, targetHeight)
                     rawBitmap.recycle()
                     cropped
                 } else {
                     rawBitmap
                 }
-
-                // Skip up to 2 all-black/empty initial compositor frames if surface isn't ready yet
-                if (isMostlyBlankFrame(finalBitmap) && blankRetries.incrementAndGet() <= 2) {
-                    finalBitmap.recycle()
-                    return@setOnImageAvailableListener
-                }
-
-                if (completed.compareAndSet(false, true)) {
-                    if (cont.isActive) cont.resume(finalBitmap) else finalBitmap.recycle()
-                } else {
-                    finalBitmap.recycle()
-                }
             } catch (_: Exception) {
-                try {
-                    image.close()
-                } catch (_: Exception) {
-                }
-            }
-        }, handler)
-
-        cont.invokeOnCancellation {
-            completed.set(true)
-            try {
-                imageReader.setOnImageAvailableListener(null, null)
-            } catch (_: Exception) {
+                null
             }
         }
+    }
+
+    private fun releaseProjectionSession(byUser: Boolean, stopProjection: Boolean) {
+        val proj: MediaProjection?
+        val cb: MediaProjection.Callback?
+        val vd: VirtualDisplay?
+        val reader: ImageReader?
+        val img: Image?
+        val thread: HandlerThread?
+
+        synchronized(sessionLock) {
+            proj = activeProjection
+            cb = activeCallback
+            vd = activeVirtualDisplay
+            reader = activeImageReader
+            img = latestImage
+            thread = captureThread
+
+            activeProjection = null
+            activeCallback = null
+            activeVirtualDisplay = null
+            activeImageReader = null
+            latestImage = null
+            captureThread = null
+            captureHandler = null
+            currentCapWidth = 0
+            currentCapHeight = 0
+            currentDensityDpi = 0
+            pendingFrameWaiter?.cancel()
+            pendingFrameWaiter = null
+        }
+
+        try {
+            img?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            vd?.release()
+        } catch (_: Exception) {
+        }
+        try {
+            reader?.setOnImageAvailableListener(null, null)
+            reader?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            if (cb != null) {
+                proj?.unregisterCallback(cb)
+            }
+            if (stopProjection) {
+                proj?.stop()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            thread?.quitSafely()
+        } catch (_: Exception) {
+        }
+
+        ScreenCaptureStore.onProjectionStopped(byUser = byUser)
     }
 
     private fun isMostlyBlankFrame(bitmap: Bitmap): Boolean {
@@ -674,6 +948,7 @@ class FloatingBubbleService : Service() {
 
     companion object {
         const val ACTION_START = "com.example.action.START_BUBBLE"
+        const val ACTION_INIT_PROJECTION = "com.example.action.INIT_PROJECTION"
         const val ACTION_STOP = "com.example.action.STOP_BUBBLE"
         private const val CHANNEL_ID = "qx_bubble_channel"
         private const val NOTIFICATION_ID = 4109
@@ -691,6 +966,17 @@ class FloatingBubbleService : Service() {
         fun start(context: Context) {
             val intent = Intent(context, FloatingBubbleService::class.java).apply {
                 action = ACTION_START
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun initProjection(context: Context) {
+            val intent = Intent(context, FloatingBubbleService::class.java).apply {
+                action = ACTION_INIT_PROJECTION
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

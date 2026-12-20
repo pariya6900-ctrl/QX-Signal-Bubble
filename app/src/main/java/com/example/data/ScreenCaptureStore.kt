@@ -3,7 +3,6 @@ package com.example.data
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import com.example.ScreenCaptureConsentActivity
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +27,9 @@ object ScreenCaptureStore {
     private var consentData: Intent? = null
     private var pendingConsentDeferred: CompletableDeferred<Boolean>? = null
 
+    @Volatile
+    private var isProjectionActive: Boolean = false
+
     private val _consentStatus = MutableStateFlow(ScreenConsentStatus.NOT_REQUESTED)
     val consentStatus: StateFlow<ScreenConsentStatus> = _consentStatus.asStateFlow()
 
@@ -47,12 +49,18 @@ object ScreenCaptureStore {
         hasPromptedOnceInSession = true
         resultCode = Activity.RESULT_CANCELED
         consentData = null
-        _consentStatus.value = ScreenConsentStatus.DENIED
+        if (!isProjectionActive) {
+            _consentStatus.value = ScreenConsentStatus.DENIED
+        }
         pendingConsentDeferred?.complete(false)
         pendingConsentDeferred = null
     }
 
     fun hasValidToken(): Boolean = resultCode == Activity.RESULT_OK && consentData != null
+
+    fun hasActiveProjection(): Boolean = isProjectionActive
+
+    fun hasReadyCapture(): Boolean = isProjectionActive || hasValidToken()
 
     fun peekToken(): ScreenCaptureToken? {
         val data = consentData ?: return null
@@ -60,11 +68,28 @@ object ScreenCaptureStore {
         return ScreenCaptureToken(resultCode, Intent(data))
     }
 
-    fun onProjectionConsumed() {
-        // Android 14+ (API 34+) tokens are invalidated after a single MediaProjection / VirtualDisplay session
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            resultCode = Activity.RESULT_CANCELED
-            consentData = null
+    /**
+     * Marks that the single-use consent Intent has been promoted into a live, persistent
+     * MediaProjection inside FloatingBubbleService. Keeps status GRANTED until onStop() or Stop.
+     */
+    fun setProjectionActive() {
+        isProjectionActive = true
+        resultCode = Activity.RESULT_CANCELED
+        consentData = null
+        _consentStatus.value = ScreenConsentStatus.GRANTED
+    }
+
+    /**
+     * Clears the active projection state when stopped by the user or by the system via onStop().
+     */
+    fun onProjectionStopped(byUser: Boolean) {
+        isProjectionActive = false
+        resultCode = Activity.RESULT_CANCELED
+        consentData = null
+        if (byUser) {
+            hasPromptedOnceInSession = false
+            _consentStatus.value = ScreenConsentStatus.NOT_REQUESTED
+        } else {
             _consentStatus.value = ScreenConsentStatus.NEEDS_REFRESH
         }
     }
@@ -72,10 +97,12 @@ object ScreenCaptureStore {
     fun invalidateToken(markNeedsRefresh: Boolean = true) {
         resultCode = Activity.RESULT_CANCELED
         consentData = null
-        _consentStatus.value = if (markNeedsRefresh) {
-            ScreenConsentStatus.NEEDS_REFRESH
-        } else {
-            ScreenConsentStatus.DENIED
+        if (!isProjectionActive) {
+            _consentStatus.value = if (markNeedsRefresh) {
+                ScreenConsentStatus.NEEDS_REFRESH
+            } else {
+                ScreenConsentStatus.DENIED
+            }
         }
     }
 

@@ -27,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.BubbleStateHolder
 import com.example.data.ScreenCaptureStore
 import com.example.service.FloatingBubbleService
 import com.example.ui.main.MainScreen
@@ -67,6 +68,13 @@ class MainActivity : ComponentActivity() {
                 startServiceAfterProjection = false
                 if (shouldStart && Settings.canDrawOverlays(context)) {
                     FloatingBubbleService.start(context)
+                } else if (
+                    result.resultCode == Activity.RESULT_OK &&
+                    data != null &&
+                    BubbleStateHolder.isServiceRunning.value &&
+                    Settings.canDrawOverlays(context)
+                ) {
+                    FloatingBubbleService.initProjection(context)
                 }
             }
 
@@ -85,7 +93,7 @@ class MainActivity : ComponentActivity() {
 
             fun startBubbleOrPromptProjection() {
                 if (!Settings.canDrawOverlays(context)) return
-                if (!ScreenCaptureStore.hasValidToken() && !ScreenCaptureStore.hasPromptedOnceInSession) {
+                if (!ScreenCaptureStore.hasReadyCapture() && !ScreenCaptureStore.hasPromptedOnceInSession) {
                     requestMediaProjectionConsent(startBubbleAfter = true)
                 } else {
                     FloatingBubbleService.start(context)
