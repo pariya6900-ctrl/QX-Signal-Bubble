@@ -128,6 +128,62 @@ class VoiceAnnouncementPolicyTest {
         )
     }
 
+    @Test
+    fun directionalSpeech_appendsShortReasonWhenPresent() {
+        val policy = VoiceAnnouncementPolicy()
+        assertEquals(
+            "UP, 72 percent, buy momentum strong",
+            policy.evaluate(
+                makeSignal(SignalDirection.CALL, 72, shortReason = "buy momentum strong"),
+                nowMillis = 1_000L,
+            ),
+        )
+        assertEquals(
+            "DOWN, 69 percent, sell momentum strong",
+            policy.evaluate(
+                makeSignal(SignalDirection.PUT, 69, shortReason = "sell momentum strong"),
+                nowMillis = 20_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun rapidNoisyDirectionFlip_isSuppressedWhileClearShiftSpeaks() {
+        val policy = VoiceAnnouncementPolicy(
+            repeatCooldownMs = 60_000L,
+            directionFlipDebounceMs = 10_000L,
+        )
+        assertEquals(
+            "UP, 70 percent, trend up",
+            policy.evaluate(
+                makeSignal(SignalDirection.CALL, 70, shortReason = "trend up"),
+                nowMillis = 10_000L,
+            ),
+        )
+        // Low-confidence flip within 10s -> suppressed
+        assertNull(
+            policy.evaluate(
+                makeSignal(SignalDirection.PUT, 54, shortReason = "trend down"),
+                nowMillis = 15_000L,
+            ),
+        )
+        // Fighting-reason flip within 10s -> suppressed even with >= 56%
+        assertNull(
+            policy.evaluate(
+                makeSignal(SignalDirection.PUT, 60, shortReason = "buyers sellers fighting"),
+                nowMillis = 17_000L,
+            ),
+        )
+        // Clear momentum shift (>= 56%, not fighting) within 10s -> speaks immediately
+        assertEquals(
+            "DOWN, 64 percent, sell momentum strong",
+            policy.evaluate(
+                makeSignal(SignalDirection.PUT, 64, shortReason = "sell momentum strong"),
+                nowMillis = 18_000L,
+            ),
+        )
+    }
+
     private fun makeSignal(
         direction: SignalDirection,
         confidence: Int,
@@ -135,6 +191,7 @@ class VoiceAnnouncementPolicyTest {
         seq: String = "G G R",
         pattern: String? = "None matched",
         source: AnalysisSource = AnalysisSource.SCREEN_ANALYSIS,
+        shortReason: String? = null,
     ): SignalResult {
         return SignalResult(
             detectedPairLabel = pair,
@@ -151,6 +208,7 @@ class VoiceAnnouncementPolicyTest {
             source = source,
             detectedCandleSequence = seq,
             matchedPatternName = pattern,
+            shortReason = shortReason,
         )
     }
 }

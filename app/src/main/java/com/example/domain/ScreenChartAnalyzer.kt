@@ -92,6 +92,103 @@ object ScreenChartAnalyzer {
         )
     }
 
+    /**
+     * Read-only extraction of the rightmost live candle on screen for Auto Mode
+     * momentum tracking across consecutive frames.
+     */
+    fun extractRightmostCandleSnapshot(
+        bitmap: Bitmap,
+        pairLabel: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): LiveCandleSnapshot? {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 80 || h < 80) return null
+
+        val leftX = (w * 0.01f).toInt().coerceIn(0, w - 1)
+        val rightX = (w * 0.95f).toInt().coerceIn(leftX + 1, w)
+        val topY = (h * 0.14f).toInt().coerceIn(0, h - 1)
+        val bottomY = (h * 0.82f).toInt().coerceIn(topY + 1, h)
+        val cropW = rightX - leftX
+        val cropH = bottomY - topY
+        if (cropW < 40 || cropH < 40) return null
+
+        val pixels = IntArray(cropW * cropH)
+        bitmap.getPixels(pixels, 0, cropW, leftX, topY, cropW, cropH)
+
+        val greenCounts = IntArray(cropW)
+        val redCounts = IntArray(cropW)
+        for (y in 0 until cropH) {
+            val rowOffset = y * cropW
+            for (x in 0 until cropW) {
+                when (classifyCandlePixel(pixels[rowOffset + x])) {
+                    CandleColor.GREEN -> greenCounts[x]++
+                    CandleColor.RED -> redCounts[x]++
+                    null -> Unit
+                }
+            }
+        }
+
+        val minPixelsPerCol = 2
+        val colColors = arrayOfNulls<CandleColor>(cropW)
+        for (x in 0 until cropW) {
+            val g = greenCounts[x]
+            val r = redCounts[x]
+            colColors[x] = when {
+                g >= minPixelsPerCol && g > r * 1.2 -> CandleColor.GREEN
+                r >= minPixelsPerCol && r > g * 1.2 -> CandleColor.RED
+                else -> null
+            }
+        }
+
+        val maxCandleWidth = max(16, (cropW * 0.11f).toInt())
+        var lastCluster: DetectedCandle? = null
+        var x = 0
+        while (x < cropW) {
+            val color = colColors[x]
+            if (color == null) {
+                x++
+                continue
+            }
+            val startX = x
+            var endX = x
+            var scan = x + 1
+            while (scan < cropW) {
+                if (colColors[scan] == color) {
+                    endX = scan
+                    scan++
+                } else if (scan + 1 < cropW && colColors[scan] == null && colColors[scan + 1] == color) {
+                    endX = scan + 1
+                    scan += 2
+                } else {
+                    break
+                }
+            }
+            x = scan
+
+            val clusterWidth = endX - startX + 1
+            if (clusterWidth < 2 || clusterWidth > maxCandleWidth) continue
+            val cluster = extractClusterMetrics(pixels, cropW, cropH, startX, endX, color)
+            if (cluster != null) {
+                lastCluster = cluster
+            }
+        }
+
+        val candle = lastCluster ?: return null
+        return LiveCandleSnapshot(
+            pairLabel = pairLabel,
+            color = candle.color,
+            bodyHeight = candle.bodyHeight,
+            totalHeight = candle.totalHeight,
+            upperWick = candle.upperWick,
+            lowerWick = candle.lowerWick,
+            bodyCenterY = candle.bodyCenterY,
+            wickTopY = candle.wickTopY,
+            wickBottomY = candle.wickBottomY,
+            timestampMillis = nowMillis,
+        )
+    }
+
     fun analyzeCroppedPixels(
         pixels: IntArray,
         cropW: Int,

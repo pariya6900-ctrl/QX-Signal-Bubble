@@ -1,6 +1,8 @@
 package com.example.data
 
 import android.graphics.Bitmap
+import com.example.domain.AutoMomentumTracker
+import com.example.domain.LiveCandleSnapshot
 import com.example.domain.PairOcrDetector
 import com.example.domain.PriceOcrDetector
 import com.example.domain.ScreenChartAnalyzer
@@ -27,6 +29,7 @@ object BubbleStateHolder {
     const val AUTO_SCAN_INTERVAL_MS = 5_000L
 
     private val client = YahooFinanceClient()
+    private val autoMomentumTracker = AutoMomentumTracker()
     private var activeScanJob: Job? = null
     private var voiceAnnouncementListener: ((SignalResult) -> Unit)? = null
 
@@ -56,6 +59,7 @@ object BubbleStateHolder {
         if (!running) {
             activeScanJob?.cancel()
             activeScanJob = null
+            autoMomentumTracker.reset()
             _isAutoScanning.value = false
             _isExpanded.value = false
             _scanState.value = BubbleScanState.Idle
@@ -69,6 +73,7 @@ object BubbleStateHolder {
     fun setAutoModeEnabled(enabled: Boolean) {
         _isAutoModeEnabled.value = enabled
         if (!enabled) {
+            autoMomentumTracker.reset()
             _isAutoScanning.value = false
         }
     }
@@ -187,17 +192,25 @@ object BubbleStateHolder {
             if (captureOutcome !is ScreenCaptureOutcome.Captured) {
                 return
             }
-            val (pairLabel, chartOutcome) = kotlinx.coroutines.withContext(Dispatchers.Default) {
-                analyzeCapturedBitmap(captureOutcome.bitmap)
+            val (pairLabel, chartOutcome, liveSnapshot) = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                analyzeCapturedBitmapWithLiveCandle(captureOutcome.bitmap)
             }
             if (!_isServiceRunning.value || !_isAutoModeEnabled.value) return
             if (activeScanJob?.isActive == true) return
 
             when (chartOutcome) {
                 is ScreenChartOutcome.Success -> {
-                    _lastSignal.value = chartOutcome.signal
-                    _scanState.value = BubbleScanState.Result(chartOutcome.signal)
-                    notifyVoiceIfEnabled(chartOutcome.signal)
+                    val refinedSignal = if (liveSnapshot != null) {
+                        val assessment = autoMomentumTracker.recordAndAssess(liveSnapshot)
+                        autoMomentumTracker.applyToSignal(chartOutcome.signal, assessment)
+                    } else {
+                        chartOutcome.signal.copy(
+                            shortReason = AutoMomentumTracker.deriveShortReason(chartOutcome.signal),
+                        )
+                    }
+                    _lastSignal.value = refinedSignal
+                    _scanState.value = BubbleScanState.Result(refinedSignal)
+                    notifyVoiceIfEnabled(refinedSignal)
                 }
 
                 is ScreenChartOutcome.NoChart, is ScreenChartOutcome.Failure -> {
@@ -220,9 +233,28 @@ object BubbleStateHolder {
     private suspend fun analyzeCapturedBitmap(
         capturedBitmap: Bitmap,
     ): Pair<String, ScreenChartOutcome> {
+        val (pair, outcome, _) = analyzeCapturedBitmapWithLiveCandle(
+            capturedBitmap = capturedBitmap,
+            extractLiveCandle = false,
+        )
+        return pair to outcome
+    }
+
+    private suspend fun analyzeCapturedBitmapWithLiveCandle(
+        capturedBitmap: Bitmap,
+        extractLiveCandle: Boolean = true,
+    ): Triple<String, ScreenChartOutcome, LiveCandleSnapshot?> {
         return try {
             val ocrResult = PairOcrDetector.detectPairAndAxis(capturedBitmap)
             val detectedPrice = PriceOcrDetector.detect(capturedBitmap)
+            val liveCandle = if (extractLiveCandle) {
+                ScreenChartAnalyzer.extractRightmostCandleSnapshot(
+                    bitmap = capturedBitmap,
+                    pairLabel = ocrResult.pairLabel,
+                )
+            } else {
+                null
+            }
             val chartOutcome = ScreenChartAnalyzer.analyzeBitmap(
                 bitmap = capturedBitmap,
                 detectedPairLabel = ocrResult.pairLabel,
@@ -238,7 +270,7 @@ object BubbleStateHolder {
             } else {
                 chartOutcome
             }
-            ocrResult.pairLabel to pricedOutcome
+            Triple(ocrResult.pairLabel, pricedOutcome, liveCandle)
         } finally {
             if (!capturedBitmap.isRecycled) {
                 capturedBitmap.recycle()

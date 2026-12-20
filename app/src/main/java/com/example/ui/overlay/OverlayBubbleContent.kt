@@ -1016,6 +1016,29 @@ private fun OverlayResultView(
             }
         }
 
+        // Short Auto Mode / Momentum Reason Pill
+        signal.shortReason?.takeIf { it.isNotBlank() }?.let { shortText ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("short_reason_banner"),
+                shape = RoundedCornerShape(10.dp),
+                color = accentColor.copy(alpha = 0.09f),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+            ) {
+                Text(
+                    text = "REASON: $shortText",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = QxTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                )
+            }
+        }
+
         // Timing Grid
         Surface(
             modifier = Modifier.fillMaxWidth(),

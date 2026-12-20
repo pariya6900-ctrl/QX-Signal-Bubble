@@ -52,7 +52,8 @@ data class SignalResult(
     val screenFailureReason: String? = null,
     val matchedPatternName: String? = null,
     val proximityWarning: String? = null,
-        val currentPriceLabel: String? = null,
+    val currentPriceLabel: String? = null,
+    val shortReason: String? = null,
 )
 
 sealed interface BubbleScanState {

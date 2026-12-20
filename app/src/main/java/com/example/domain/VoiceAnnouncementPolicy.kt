@@ -19,6 +19,7 @@ import kotlin.math.abs
 class VoiceAnnouncementPolicy(
     private val repeatCooldownMs: Long = REPEAT_COOLDOWN_MS,
     private val confidenceChangeThreshold: Int = CONFIDENCE_CHANGE_THRESHOLD,
+    private val directionFlipDebounceMs: Long = DIRECTION_FLIP_DEBOUNCE_MS,
 ) {
     private var lastDirection: SignalDirection? = null
     private var lastPair: String? = null
@@ -44,20 +45,31 @@ class VoiceAnnouncementPolicy(
             }
         }
 
-        val isFirstActionable = lastDirection == null
-        val directionChanged = lastDirection != signal.direction
-
-        if (isFirstActionable || directionChanged) {
-            record(signal, nowMillis)
-            return formatDirectionalSpeech(signal)
-        }
-
-        // Same CALL/PUT direction: require >= 60s cooldown AND a clearly new setup
         val elapsedMs = if (lastAnnouncedAtMillis == Long.MIN_VALUE) {
             Long.MAX_VALUE
         } else {
             nowMillis - lastAnnouncedAtMillis
         }
+
+        val isFirstActionable = lastDirection == null
+        val directionChanged = lastDirection != signal.direction
+
+        if (isFirstActionable) {
+            record(signal, nowMillis)
+            return formatDirectionalSpeech(signal)
+        }
+
+        if (directionChanged) {
+            val isNoisyFlip = signal.shortReason?.contains("fighting", ignoreCase = true) == true ||
+                signal.confidencePercent < MIN_CLEAR_SHIFT_CONFIDENCE
+            if (elapsedMs < directionFlipDebounceMs && isNoisyFlip) {
+                return null
+            }
+            record(signal, nowMillis)
+            return formatDirectionalSpeech(signal)
+        }
+
+        // Same CALL/PUT direction: require >= 60s cooldown AND a clearly new setup
         if (elapsedMs < repeatCooldownMs) {
             return null
         }
@@ -102,15 +114,19 @@ class VoiceAnnouncementPolicy(
             SignalDirection.PUT -> "DOWN"
             SignalDirection.WAIT -> "WAIT"
         }
-        return if (signal.confidencePercent > 0) {
+        val base = if (signal.confidencePercent > 0) {
             "$word, ${signal.confidencePercent} percent"
         } else {
             word
         }
+        val reason = signal.shortReason?.trim()?.takeIf { it.isNotEmpty() }
+        return if (reason != null) "$base, $reason" else base
     }
 
     companion object {
         const val REPEAT_COOLDOWN_MS = 60_000L
+        const val DIRECTION_FLIP_DEBOUNCE_MS = 10_000L
+        const val MIN_CLEAR_SHIFT_CONFIDENCE = 56
         const val CONFIDENCE_CHANGE_THRESHOLD = 6
     }
 }
