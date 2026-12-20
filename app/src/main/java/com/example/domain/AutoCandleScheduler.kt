@@ -13,14 +13,14 @@ sealed interface AutoTickAction {
         val nextDelayMs: Long,
     ) : AutoTickAction
 
-    /** Emitted at most once per candle period at T-10 seconds before candle close. */
+    /** Emitted at most once per candle period at T-5 seconds before candle close. */
     data class FireFinalSignal(
         val periodStartMillis: Long,
         val timeframe: CandleTimeframe,
         val targetMillis: Long,
     ) : AutoTickAction
 
-    /** Idle countdown tick waiting for the next silent watch sample or next candle's T-10s mark. */
+    /** Idle countdown tick waiting for the next silent watch sample or next candle's T-5s mark. */
     data class Wait(
         val periodStartMillis: Long,
         val timeframe: CandleTimeframe,
@@ -31,16 +31,16 @@ sealed interface AutoTickAction {
 
 /**
  * Wall-clock scheduler supporting 1m, 2m, and 5m candles and guaranteeing at most one
- * Auto Mode final signal per candle period, fired 10 seconds before close (T-10s):
- * - 1m: signals at :50 of each minute (00:50, 01:50, 02:50, ...)
- * - 2m: signals at 1:50 of each 2-minute boundary (01:50, 03:50, 05:50, ...)
- * - 5m: signals at 4:50 of each 5-minute boundary (04:50, 09:50, 14:50, ...)
+ * Auto Mode final signal per candle period, fired 5 seconds before close (T-5s):
+ * - 1m: signals at :55 of each minute (00:55, 01:55, 02:55, ...)
+ * - 2m: signals at 1:55 of each 2-minute boundary (01:55, 03:55, 05:55, ...)
+ * - 5m: signals at 4:55 of each 5-minute boundary (04:55, 09:55, 14:55, ...)
  *
  * Rules:
  * - Deduplicates by candle-period start (`periodStartMillis`) per timeframe AND prevents
  *   firing twice in the same wall-clock minute across timeframe changes.
- * - If Auto Mode is enabled (or timeframe is changed) at or after the T-10s point of the
- *   current candle, skips that candle and waits for the next candle's T-10s.
+ * - If Auto Mode is enabled (or timeframe is changed) at or after the T-5s point of the
+ *   current candle, skips that candle and waits for the next candle's T-5s.
  */
 class AutoCandleScheduler(
     initialTimeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
@@ -129,7 +129,7 @@ class AutoCandleScheduler(
             )
         }
 
-        // Exact T-10s fire window of the armed candle (deduplicated by periodStart & minute).
+        // Exact T-5s fire window of the armed candle (deduplicated by periodStart & minute).
         val currentMinute = minuteOf(nowMillis)
         if (currentStart == targetStart &&
             nowMillis >= targetMillis &&
@@ -151,7 +151,7 @@ class AutoCandleScheduler(
         val msUntilTarget = (targetMillis - nowMillis).coerceAtLeast(MIN_WAIT_MS)
         val secsUntil = secondsCeil(msUntilTarget)
 
-        // Waiting for the next candle period (enabled/changed after T-10s or already fired).
+        // Waiting for the next candle period (enabled/changed after T-5s or already fired).
         if (targetStart > currentStart) {
             return AutoTickAction.Wait(
                 periodStartMillis = targetStart,
@@ -161,7 +161,7 @@ class AutoCandleScheduler(
             )
         }
 
-        // Inside the active candle before T-10s: silently sample momentum at ~5s cadence.
+        // Inside the active candle before T-5s: silently sample momentum at ~5s cadence.
         val watchDue = lastWatchAtMillis == Long.MIN_VALUE ||
             (nowMillis - lastWatchAtMillis) >= watchIntervalMs
         val safeFromFinalWindow = msUntilTarget >= preFireQuietWindowMs
@@ -215,9 +215,9 @@ class AutoCandleScheduler(
 
     companion object {
         const val MINUTE_MS = 60_000L
-        const val TRIGGER_BEFORE_CLOSE_MS = 10_000L
+        const val TRIGGER_BEFORE_CLOSE_MS = 5_000L
         const val WATCH_INTERVAL_MS = 5_000L
-        const val MAX_FIRE_LATENESS_MS = 6_000L
+        const val MAX_FIRE_LATENESS_MS = 3_500L
         const val PRE_FIRE_QUIET_WINDOW_MS = 2_500L
         const val COUNTDOWN_TICK_MS = 1_000L
         private const val MIN_WAIT_MS = 50L

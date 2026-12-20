@@ -190,13 +190,13 @@ class VoiceAnnouncementPolicyTest {
         val min1 = 1_000L
         val min2 = 1_001L
 
-        // Fires at 1000:50.100
+        // Fires at 1000:55.100
         assertEquals(
             "UP, 72 percent, buy momentum strong",
             policy.evaluateScheduledCandle(
                 makeSignal(SignalDirection.CALL, 72, shortReason = "buy momentum strong"),
                 minuteIndex = min1,
-                nowMillis = min1 * 60_000L + 50_100L,
+                nowMillis = min1 * 60_000L + 55_100L,
             ),
         )
         // Re-entry in same minute MUST stay silent
@@ -204,16 +204,16 @@ class VoiceAnnouncementPolicyTest {
             policy.evaluateScheduledCandle(
                 makeSignal(SignalDirection.PUT, 75, shortReason = "sell momentum strong"),
                 minuteIndex = min1,
-                nowMillis = min1 * 60_000L + 50_500L,
+                nowMillis = min1 * 60_000L + 55_500L,
             ),
         )
-        // Next minute at 1001:50.020 (59.92s later, same CALL direction) -> MUST still speak once
+        // Next minute at 1001:55.020 (59.92s later, same CALL direction) -> MUST still speak once
         assertEquals(
             "UP, 70 percent, trend up",
             policy.evaluateScheduledCandle(
                 makeSignal(SignalDirection.CALL, 70, shortReason = "trend up"),
                 minuteIndex = min2,
-                nowMillis = min2 * 60_000L + 50_020L,
+                nowMillis = min2 * 60_000L + 55_020L,
             ),
         )
         // Transition to WAIT speaks WAIT once, repeated WAIT stays silent
@@ -222,14 +222,14 @@ class VoiceAnnouncementPolicyTest {
             policy.evaluateScheduledCandle(
                 makeSignal(SignalDirection.WAIT, 44, shortReason = "buyers sellers fighting"),
                 minuteIndex = min2 + 1L,
-                nowMillis = (min2 + 1L) * 60_000L + 50_000L,
+                nowMillis = (min2 + 1L) * 60_000L + 55_000L,
             ),
         )
         assertNull(
             policy.evaluateScheduledCandle(
                 makeSignal(SignalDirection.WAIT, 42, shortReason = "choppy market"),
                 minuteIndex = min2 + 2L,
-                nowMillis = (min2 + 2L) * 60_000L + 50_000L,
+                nowMillis = (min2 + 2L) * 60_000L + 55_000L,
             ),
         )
     }
@@ -238,13 +238,13 @@ class VoiceAnnouncementPolicyTest {
     fun scheduledCandle_deduplicatesByPeriodKeyAndSameMinuteAcrossTimeframes() {
         val policy = VoiceAnnouncementPolicy()
         val p1 = 1_000L * 60_000L
-        // Fires for 2m candle at minute 1001 (:50)
+        // Fires for 2m candle at minute 1001 (:55)
         assertEquals(
             "UP, 74 percent, buy momentum strong",
             policy.evaluateScheduledCandle(
                 makeSignal(SignalDirection.CALL, 74, shortReason = "buy momentum strong"),
                 minuteIndex = 1_001L,
-                nowMillis = p1 + 110_000L,
+                nowMillis = p1 + 115_000L,
                 periodKey = "2m:$p1",
             ),
         )
@@ -253,17 +253,17 @@ class VoiceAnnouncementPolicyTest {
             policy.evaluateScheduledCandle(
                 makeSignal(SignalDirection.PUT, 70, shortReason = "sell momentum strong"),
                 minuteIndex = 1_001L,
-                nowMillis = p1 + 110_300L,
+                nowMillis = p1 + 115_300L,
                 periodKey = "1m:${p1 + 60_000L}",
             ),
         )
-        // Next 2m candle period at minute 1003 (:50) speaks normally
+        // Next 2m candle period at minute 1003 (:55) speaks normally
         assertEquals(
             "UP, 71 percent, trend up",
             policy.evaluateScheduledCandle(
                 makeSignal(SignalDirection.CALL, 71, shortReason = "trend up"),
                 minuteIndex = 1_003L,
-                nowMillis = p1 + 230_000L,
+                nowMillis = p1 + 235_000L,
                 periodKey = "2m:${p1 + 120_000L}",
             ),
         )

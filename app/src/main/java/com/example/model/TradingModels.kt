@@ -26,12 +26,12 @@ enum class CandleTimeframe(
     val expiryLabel: String,
     val scheduleHint: String,
 ) {
-    M1(minutes = 1, shortLabel = "1m", expiryLabel = "1 minute", scheduleHint = ":50"),
-    M2(minutes = 2, shortLabel = "2m", expiryLabel = "2 minutes", scheduleHint = "1:50 / 3:50"),
-    M5(minutes = 5, shortLabel = "5m", expiryLabel = "5 minutes", scheduleHint = "4:50 / 9:50");
+    M1(minutes = 1, shortLabel = "1m", expiryLabel = "1 minute", scheduleHint = ":55"),
+    M2(minutes = 2, shortLabel = "2m", expiryLabel = "2 minutes", scheduleHint = "1:55 / 3:55"),
+    M5(minutes = 5, shortLabel = "5m", expiryLabel = "5 minutes", scheduleHint = "4:55 / 9:55");
 
     val periodMs: Long get() = minutes.toLong() * 60_000L
-    val triggerOffsetMs: Long get() = periodMs - 10_000L
+    val triggerOffsetMs: Long get() = periodMs - 5_000L
 
     companion object {
         val DEFAULT: CandleTimeframe = M1

@@ -296,7 +296,7 @@ object BubbleStateHolder {
     }
 
     /**
-     * Executes the single finalized Auto Mode analysis at T-10s of [periodStartMillis]
+     * Executes the single finalized Auto Mode analysis at T-5s of [periodStartMillis]
      * for [timeframe], applying momentum watched during this candle, updating the signal
      * ONCE with matching timeframe entry/expiry timing, and speaking ONCE.
      */

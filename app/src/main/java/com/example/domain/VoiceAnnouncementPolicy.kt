@@ -31,7 +31,7 @@ class VoiceAnnouncementPolicy(
     private var lastScheduledPeriodKey: String? = null
 
     /**
-     * Evaluates a scheduled once-per-candle Auto Mode signal (fired at T-10s).
+     * Evaluates a scheduled once-per-candle Auto Mode signal (fired at T-5s).
      * Guarantees at most one spoken announcement per candle period ([periodKey]) and per
      * wall-clock [minuteIndex], even if consecutive candles share the same CALL/PUT direction.
      */
