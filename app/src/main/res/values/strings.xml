@@ -23,9 +23,11 @@
     <string name="notification_text">Open Quotex, tap the bubble, and tap PREDICT to scan the chart.</string>
     <string name="notification_stop_action">Stop Bubble</string>
     <string name="auto_mode_card_title">Auto Mode &amp; Voice</string>
-    <string name="auto_mode_card_desc">Watches the active screen-share session and updates the chart signal every ~5 seconds without re-asking permission.</string>
-    <string name="auto_mode_toggle_label">Auto Mode (every 5s)</string>
-    <string name="auto_mode_toggle_hint">Scans automatically while the bubble is active</string>
+    <string name="auto_mode_card_desc">Silently watches candle momentum and delivers 1 auto signal per selected candle 10 seconds before close (1m, 2m, or 5m) without re-asking permission.</string>
+    <string name="auto_mode_toggle_label">Auto Mode (T-10s)</string>
+    <string name="auto_mode_toggle_hint">Watches silently, then signals once 10s before candle close</string>
+    <string name="auto_timeframe_label">Candle Timeframe</string>
+    <string name="auto_timeframe_hint">1m → :50  •  2m → 1:50 / 3:50  •  5m → 4:50 / 9:50</string>
     <string name="voice_toggle_label">Voice Alerts</string>
-    <string name="voice_toggle_hint">Speaks UP / DOWN with confidence on new signals</string>
+    <string name="voice_toggle_hint">Speaks UP / DOWN with confidence and short reason</string>
 </resources>

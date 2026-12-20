@@ -27,6 +27,43 @@ class VoiceAnnouncementPolicy(
     private var lastCandleSeq: String? = null
     private var lastPatternName: String? = null
     private var lastAnnouncedAtMillis: Long = Long.MIN_VALUE
+    private var lastScheduledMinuteIndex: Long = Long.MIN_VALUE
+    private var lastScheduledPeriodKey: String? = null
+
+    /**
+     * Evaluates a scheduled once-per-candle Auto Mode signal (fired at T-10s).
+     * Guarantees at most one spoken announcement per candle period ([periodKey]) and per
+     * wall-clock [minuteIndex], even if consecutive candles share the same CALL/PUT direction.
+     */
+    @Synchronized
+    fun evaluateScheduledCandle(
+        signal: SignalResult,
+        minuteIndex: Long,
+        nowMillis: Long = System.currentTimeMillis(),
+        periodKey: String = "1m:$minuteIndex",
+    ): String? {
+        if (signal.source == AnalysisSource.UNAVAILABLE) {
+            return null
+        }
+        if (lastScheduledPeriodKey == periodKey || lastScheduledMinuteIndex == minuteIndex) {
+            return null
+        }
+        lastScheduledPeriodKey = periodKey
+        lastScheduledMinuteIndex = minuteIndex
+
+        if (signal.direction == SignalDirection.WAIT) {
+            val previous = lastDirection
+            return if (previous == SignalDirection.CALL || previous == SignalDirection.PUT) {
+                record(signal, nowMillis)
+                "WAIT"
+            } else {
+                null
+            }
+        }
+
+        record(signal, nowMillis)
+        return formatDirectionalSpeech(signal)
+    }
 
     @Synchronized
     fun evaluate(signal: SignalResult, nowMillis: Long = System.currentTimeMillis()): String? {
@@ -97,6 +134,8 @@ class VoiceAnnouncementPolicy(
         lastCandleSeq = null
         lastPatternName = null
         lastAnnouncedAtMillis = Long.MIN_VALUE
+        lastScheduledMinuteIndex = Long.MIN_VALUE
+        lastScheduledPeriodKey = null
     }
 
     private fun record(signal: SignalResult, nowMillis: Long) {

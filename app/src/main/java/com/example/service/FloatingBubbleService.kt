@@ -51,6 +51,7 @@ import com.example.data.BubbleStateHolder
 import com.example.data.ScreenCaptureOutcome
 import com.example.data.ScreenCaptureStore
 import com.example.data.ScreenCaptureToken
+import com.example.domain.AutoTickAction
 import com.example.domain.VoiceAnnouncementPolicy
 import com.example.model.SignalResult
 import com.example.ui.overlay.OverlayBubbleRoot
@@ -113,6 +114,7 @@ class FloatingBubbleService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        BubbleStateHolder.loadPersistedPreferences(this)
         initVoiceAndObservers()
     }
 
@@ -171,8 +173,8 @@ class FloatingBubbleService : Service() {
         if (voiceSpeaker == null) {
             voiceSpeaker = SignalVoiceSpeaker(this)
         }
-        BubbleStateHolder.setVoiceAnnouncementListener { signal ->
-            handleVoiceAnnouncement(signal)
+        BubbleStateHolder.setVoiceAnnouncementListener { signal, scheduledMinuteIndex, periodKey ->
+            handleVoiceAnnouncement(signal, scheduledMinuteIndex, periodKey)
         }
         if (autoObserversStarted) return
         autoObserversStarted = true
@@ -195,9 +197,21 @@ class FloatingBubbleService : Service() {
         }
     }
 
-    private fun handleVoiceAnnouncement(signal: SignalResult) {
+    private fun handleVoiceAnnouncement(
+        signal: SignalResult,
+        scheduledMinuteIndex: Long?,
+        periodKey: String?,
+    ) {
         if (isStoppingService || !BubbleStateHolder.isVoiceEnabled.value) return
-        val phrase = voicePolicy.evaluate(signal) ?: return
+        val phrase = if (scheduledMinuteIndex != null) {
+            voicePolicy.evaluateScheduledCandle(
+                signal = signal,
+                minuteIndex = scheduledMinuteIndex,
+                periodKey = periodKey ?: "1m:$scheduledMinuteIndex",
+            )
+        } else {
+            voicePolicy.evaluate(signal)
+        } ?: return
         voiceSpeaker?.speak(phrase)
     }
 
@@ -205,17 +219,49 @@ class FloatingBubbleService : Service() {
         if (autoScanJob?.isActive == true) return
         autoScanJob = serviceScope.launch {
             while (isActive && !isStoppingService && BubbleStateHolder.isAutoModeEnabled.value) {
-                if (BubbleStateHolder.isServiceRunning.value) {
-                    BubbleStateHolder.runAutoScanCycle(
-                        captureScreenFrame = {
-                            captureSingleScreenFrame(
-                                allowConsentPrompt = false,
-                                hideOverlay = isCurrentlyExpanded,
+                val now = System.currentTimeMillis()
+                val action = BubbleStateHolder.autoScheduler.nextAction(now)
+                BubbleStateHolder.updateAutoCountdown(now)
+
+                when (action) {
+                    is AutoTickAction.FireFinalSignal -> {
+                        if (BubbleStateHolder.isServiceRunning.value) {
+                            BubbleStateHolder.runAutoFinalSignalCycle(
+                                periodStartMillis = action.periodStartMillis,
+                                timeframe = action.timeframe,
+                                captureScreenFrame = {
+                                    captureSingleScreenFrame(
+                                        allowConsentPrompt = false,
+                                        hideOverlay = isCurrentlyExpanded,
+                                    )
+                                },
                             )
-                        },
-                    )
+                        }
+                        val afterFire = System.currentTimeMillis()
+                        BubbleStateHolder.updateAutoCountdown(afterFire)
+                        delay(500L)
+                    }
+
+                    is AutoTickAction.SilentWatch -> {
+                        val startedAt = System.currentTimeMillis()
+                        if (BubbleStateHolder.isServiceRunning.value) {
+                            BubbleStateHolder.runAutoWatchCycle(
+                                captureScreenFrame = {
+                                    captureSingleScreenFrame(
+                                        allowConsentPrompt = false,
+                                        hideOverlay = isCurrentlyExpanded,
+                                    )
+                                },
+                            )
+                        }
+                        val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(0L)
+                        delay((action.nextDelayMs - elapsed).coerceAtLeast(50L))
+                    }
+
+                    is AutoTickAction.Wait -> {
+                        delay(action.nextDelayMs)
+                    }
                 }
-                delay(BubbleStateHolder.AUTO_SCAN_INTERVAL_MS)
             }
         }
     }
@@ -338,6 +384,8 @@ class FloatingBubbleService : Service() {
                 val lastSignal by BubbleStateHolder.lastSignal.collectAsStateWithLifecycle()
                 val isAutoModeEnabled by BubbleStateHolder.isAutoModeEnabled.collectAsStateWithLifecycle()
                 val isVoiceEnabled by BubbleStateHolder.isVoiceEnabled.collectAsStateWithLifecycle()
+                val autoTimeframe by BubbleStateHolder.autoTimeframe.collectAsStateWithLifecycle()
+                val autoCountdown by BubbleStateHolder.autoCountdown.collectAsStateWithLifecycle()
 
                 OverlayBubbleRoot(
                     isExpanded = isExpanded,
@@ -345,6 +393,8 @@ class FloatingBubbleService : Service() {
                     lastSignal = lastSignal,
                     isAutoModeEnabled = isAutoModeEnabled,
                     isVoiceEnabled = isVoiceEnabled,
+                    selectedTimeframe = autoTimeframe,
+                    autoCountdown = autoCountdown,
                     onBubbleTap = { BubbleStateHolder.setExpanded(true) },
                     onMinimize = { BubbleStateHolder.setExpanded(false) },
                     onCloseService = { stopBubbleService() },
@@ -353,6 +403,9 @@ class FloatingBubbleService : Service() {
                     },
                     onToggleVoice = {
                         BubbleStateHolder.setVoiceEnabled(!isVoiceEnabled)
+                    },
+                    onSelectTimeframe = { tf ->
+                        BubbleStateHolder.setAutoTimeframe(tf, context = this@FloatingBubbleService)
                     },
                     onPredict = {
                         BubbleStateHolder.triggerPredict(

@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ScreenConsentStatus
 import com.example.model.AnalysisSource
+import com.example.model.CandleTimeframe
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -93,6 +94,7 @@ fun MainScreen(
     isServiceRunning: Boolean,
     isAutoModeEnabled: Boolean = false,
     isVoiceEnabled: Boolean = true,
+    selectedTimeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
     permissions: PermissionUiState,
     screenConsentStatus: ScreenConsentStatus,
     lastSignal: SignalResult?,
@@ -103,6 +105,7 @@ fun MainScreen(
     onRequestScreenCaptureClick: () -> Unit,
     onToggleAutoMode: (Boolean) -> Unit = {},
     onToggleVoice: (Boolean) -> Unit = {},
+    onSelectTimeframe: (CandleTimeframe) -> Unit = {},
 ) {
     Scaffold(
         containerColor = QxNavyDeep,
@@ -154,8 +157,10 @@ fun MainScreen(
                 AutoModeCard(
                     isAutoModeEnabled = isAutoModeEnabled,
                     isVoiceEnabled = isVoiceEnabled,
+                    selectedTimeframe = selectedTimeframe,
                     onToggleAutoMode = onToggleAutoMode,
                     onToggleVoice = onToggleVoice,
+                    onSelectTimeframe = onSelectTimeframe,
                 )
 
                 PrimaryControlSection(
@@ -646,8 +651,10 @@ private fun ScreenAnalysisCard(
 private fun AutoModeCard(
     isAutoModeEnabled: Boolean,
     isVoiceEnabled: Boolean,
+    selectedTimeframe: CandleTimeframe,
     onToggleAutoMode: (Boolean) -> Unit,
     onToggleVoice: (Boolean) -> Unit,
+    onSelectTimeframe: (CandleTimeframe) -> Unit,
 ) {
     val autoColor = if (isAutoModeEnabled) QxGreen else QxTextSecondary
 
@@ -738,6 +745,73 @@ private fun AutoModeCard(
                         uncheckedTrackColor = QxNavyCard,
                         uncheckedBorderColor = QxBorderSubtle,
                     ),
+                )
+            }
+
+            HorizontalDivider(color = QxBorderSubtle, thickness = 1.dp)
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.auto_timeframe_label),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = QxTextPrimary,
+                    )
+                    Text(
+                        text = "Signal at ${selectedTimeframe.scheduleHint}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.sp,
+                        color = QxCyan,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CandleTimeframe.entries.forEach { tf ->
+                        val selected = tf == selectedTimeframe
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("main_tf_${tf.shortLabel}")
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectTimeframe(tf) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) QxCyan.copy(alpha = 0.16f) else QxNavyCard,
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (selected) QxCyan.copy(alpha = 0.75f) else QxBorderSubtle,
+                                ),
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = tf.shortLabel,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        color = if (selected) QxCyan else QxTextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = stringResource(R.string.auto_timeframe_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = QxTextSecondary,
                 )
             }
 

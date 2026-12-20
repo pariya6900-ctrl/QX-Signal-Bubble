@@ -20,6 +20,27 @@ enum class AnalysisSource {
     UNAVAILABLE,
 }
 
+enum class CandleTimeframe(
+    val minutes: Int,
+    val shortLabel: String,
+    val expiryLabel: String,
+    val scheduleHint: String,
+) {
+    M1(minutes = 1, shortLabel = "1m", expiryLabel = "1 minute", scheduleHint = ":50"),
+    M2(minutes = 2, shortLabel = "2m", expiryLabel = "2 minutes", scheduleHint = "1:50 / 3:50"),
+    M5(minutes = 5, shortLabel = "5m", expiryLabel = "5 minutes", scheduleHint = "4:50 / 9:50");
+
+    val periodMs: Long get() = minutes.toLong() * 60_000L
+    val triggerOffsetMs: Long get() = periodMs - 10_000L
+
+    companion object {
+        val DEFAULT: CandleTimeframe = M1
+
+        fun fromMinutes(minutes: Int): CandleTimeframe =
+            entries.firstOrNull { it.minutes == minutes } ?: DEFAULT
+    }
+}
+
 data class IndicatorSnapshot(
     val lastClose: Double,
     val ema9: Double,

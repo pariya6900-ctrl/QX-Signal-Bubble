@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import com.example.data.BubbleStateHolder
 import com.example.data.ScreenCaptureStore
 import com.example.data.ScreenConsentStatus
+import com.example.model.CandleTimeframe
 import com.example.model.SignalResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,11 +27,16 @@ class MainViewModel : ViewModel() {
     val isServiceRunning: StateFlow<Boolean> = BubbleStateHolder.isServiceRunning
     val isAutoModeEnabled: StateFlow<Boolean> = BubbleStateHolder.isAutoModeEnabled
     val isVoiceEnabled: StateFlow<Boolean> = BubbleStateHolder.isVoiceEnabled
+    val autoTimeframe: StateFlow<CandleTimeframe> = BubbleStateHolder.autoTimeframe
     val lastSignal: StateFlow<SignalResult?> = BubbleStateHolder.lastSignal
     val screenConsentStatus: StateFlow<ScreenConsentStatus> = ScreenCaptureStore.consentStatus
 
     private val _permissions = MutableStateFlow(PermissionUiState())
     val permissions: StateFlow<PermissionUiState> = _permissions.asStateFlow()
+
+    fun initPreferences(context: Context) {
+        BubbleStateHolder.loadPersistedPreferences(context)
+    }
 
     fun setAutoModeEnabled(enabled: Boolean) {
         BubbleStateHolder.setAutoModeEnabled(enabled)
@@ -38,6 +44,10 @@ class MainViewModel : ViewModel() {
 
     fun setVoiceEnabled(enabled: Boolean) {
         BubbleStateHolder.setVoiceEnabled(enabled)
+    }
+
+    fun setAutoTimeframe(context: Context, timeframe: CandleTimeframe) {
+        BubbleStateHolder.setAutoTimeframe(timeframe, context = context)
     }
 
     fun refreshPermissions(context: Context) {

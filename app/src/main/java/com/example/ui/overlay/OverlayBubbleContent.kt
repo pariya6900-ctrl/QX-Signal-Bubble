@@ -69,9 +69,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.AutoCountdownUiState
 import com.example.domain.SignalAnalyzer
 import com.example.model.AnalysisSource
 import com.example.model.BubbleScanState
+import com.example.model.CandleTimeframe
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -100,11 +102,14 @@ fun OverlayBubbleRoot(
     lastSignal: SignalResult?,
     isAutoModeEnabled: Boolean = false,
     isVoiceEnabled: Boolean = true,
+    selectedTimeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
+    autoCountdown: AutoCountdownUiState? = null,
     onBubbleTap: () -> Unit,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
     onToggleAutoMode: () -> Unit = {},
     onToggleVoice: () -> Unit = {},
+    onSelectTimeframe: (CandleTimeframe) -> Unit = {},
     onPredict: () -> Unit,
 ) {
     QXSignalBubbleTheme {
@@ -114,6 +119,7 @@ fun OverlayBubbleRoot(
                 lastSignal = lastSignal,
                 isScanning = scanState is BubbleScanState.Scanning,
                 isAutoModeEnabled = isAutoModeEnabled,
+                autoCountdown = autoCountdown,
                 onTap = onBubbleTap,
             )
         } else {
@@ -122,10 +128,13 @@ fun OverlayBubbleRoot(
                 lastSignal = lastSignal,
                 isAutoModeEnabled = isAutoModeEnabled,
                 isVoiceEnabled = isVoiceEnabled,
+                selectedTimeframe = selectedTimeframe,
+                autoCountdown = autoCountdown,
                 onMinimize = onMinimize,
                 onCloseService = onCloseService,
                 onToggleAutoMode = onToggleAutoMode,
                 onToggleVoice = onToggleVoice,
+                onSelectTimeframe = onSelectTimeframe,
                 onPredict = onPredict,
             )
         }
@@ -138,6 +147,7 @@ private fun CollapsedBubbleView(
     lastSignal: SignalResult?,
     isScanning: Boolean,
     isAutoModeEnabled: Boolean,
+    autoCountdown: AutoCountdownUiState?,
     onTap: () -> Unit,
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "bubble_pulse")
@@ -151,9 +161,16 @@ private fun CollapsedBubbleView(
         label = "pulse_alpha",
     )
 
+    val showWatchingCountdown = isAutoModeEnabled &&
+        autoCountdown != null &&
+        !autoCountdown.isSignalLockedForMinute &&
+        !isScanning &&
+        scanState !is BubbleScanState.NoChart
+
     val ringColor = when {
         isScanning -> QxCyan
         scanState is BubbleScanState.NoChart -> QxAmber
+        showWatchingCountdown -> QxCyan
         lastSignal?.direction == SignalDirection.CALL -> QxGreen
         lastSignal?.direction == SignalDirection.PUT -> QxRed
         lastSignal?.direction == SignalDirection.WAIT -> QxAmber
@@ -207,6 +224,7 @@ private fun CollapsedBubbleView(
                     text = when {
                         isScanning -> "SCAN"
                         scanState is BubbleScanState.NoChart -> "ALERT"
+                        showWatchingCountdown -> formatCompactCountdown(autoCountdown.secondsUntilSignal)
                         lastSignal?.direction == SignalDirection.CALL -> "CALL"
                         lastSignal?.direction == SignalDirection.PUT -> "PUT"
                         lastSignal?.direction == SignalDirection.WAIT -> "WAIT"
@@ -240,10 +258,13 @@ private fun ExpandedSignalCard(
     lastSignal: SignalResult?,
     isAutoModeEnabled: Boolean,
     isVoiceEnabled: Boolean,
+    selectedTimeframe: CandleTimeframe,
+    autoCountdown: AutoCountdownUiState?,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
     onToggleAutoMode: () -> Unit,
     onToggleVoice: () -> Unit,
+    onSelectTimeframe: (CandleTimeframe) -> Unit,
     onPredict: () -> Unit,
 ) {
     Surface(
@@ -342,6 +363,15 @@ private fun ExpandedSignalCard(
                 onToggleAutoMode = onToggleAutoMode,
                 onToggleVoice = onToggleVoice,
             )
+
+            OverlayTimeframeRow(
+                selectedTimeframe = selectedTimeframe,
+                onSelectTimeframe = onSelectTimeframe,
+            )
+
+            if (isAutoModeEnabled && autoCountdown != null) {
+                AutoModeCountdownBar(countdown = autoCountdown)
+            }
 
             HorizontalDivider(color = QxBorderSubtle, thickness = 1.dp)
 
@@ -492,6 +522,128 @@ private fun OverlayModeToggleRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OverlayTimeframeRow(
+    selectedTimeframe: CandleTimeframe,
+    onSelectTimeframe: (CandleTimeframe) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(QxNavyCard.copy(alpha = 0.55f))
+            .padding(horizontal = 10.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "TF",
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.sp,
+            color = QxTextMuted,
+            modifier = Modifier.padding(end = 2.dp),
+        )
+        CandleTimeframe.entries.forEach { tf ->
+            val selected = tf == selectedTimeframe
+            val accent = if (selected) QxCyan else QxTextSecondary
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("overlay_tf_${tf.shortLabel}")
+                    .clip(RoundedCornerShape(9.dp))
+                    .clickable { onSelectTimeframe(tf) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) QxCyan.copy(alpha = 0.16f) else QxNavyElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) QxCyan.copy(alpha = 0.7f) else QxBorderSubtle,
+                    ),
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tf.shortLabel,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = accent,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoModeCountdownBar(
+    countdown: AutoCountdownUiState,
+) {
+    val labelPrefix = if (countdown.isSignalLockedForMinute) "NEXT" else "WATCHING"
+    val targetTime = formatTimeHms(countdown.nextSignalAtMillis)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .testTag("auto_countdown_bar"),
+        shape = RoundedCornerShape(8.dp),
+        color = QxNavyCard,
+        border = BorderStroke(1.dp, QxBorderSubtle),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (countdown.isSignalLockedForMinute) QxTextSecondary else QxCyan),
+                )
+                Text(
+                    text = "$labelPrefix ${countdown.timeframe.shortLabel} • $targetTime",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 10.sp,
+                    color = QxTextSecondary,
+                )
+            }
+            Text(
+                text = formatCompactCountdown(countdown.secondsUntilSignal),
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                color = QxCyan,
+            )
+        }
+    }
+}
+
+private fun formatCompactCountdown(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    return if (safe >= 60) {
+        val m = safe / 60
+        val s = safe % 60
+        String.format(Locale.US, "%d:%02d", m, s)
+    } else {
+        "${safe}s"
     }
 }
 

@@ -47,10 +47,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val context = LocalContext.current
             val lifecycleOwner = LocalLifecycleOwner.current
+            viewModel.initPreferences(context)
 
             val isServiceRunning by viewModel.isServiceRunning.collectAsStateWithLifecycle()
             val isAutoModeEnabled by viewModel.isAutoModeEnabled.collectAsStateWithLifecycle()
             val isVoiceEnabled by viewModel.isVoiceEnabled.collectAsStateWithLifecycle()
+            val autoTimeframe by viewModel.autoTimeframe.collectAsStateWithLifecycle()
             val permissions by viewModel.permissions.collectAsStateWithLifecycle()
             val screenConsentStatus by viewModel.screenConsentStatus.collectAsStateWithLifecycle()
             val lastSignal by viewModel.lastSignal.collectAsStateWithLifecycle()
@@ -133,6 +135,7 @@ class MainActivity : ComponentActivity() {
                     isServiceRunning = isServiceRunning,
                     isAutoModeEnabled = isAutoModeEnabled,
                     isVoiceEnabled = isVoiceEnabled,
+                    selectedTimeframe = autoTimeframe,
                     permissions = permissions,
                     screenConsentStatus = screenConsentStatus,
                     lastSignal = lastSignal,
@@ -170,6 +173,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onToggleVoice = { enabled ->
                         viewModel.setVoiceEnabled(enabled)
+                    },
+                    onSelectTimeframe = { tf ->
+                        viewModel.setAutoTimeframe(context, tf)
                     },
                 )
             }

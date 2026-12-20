@@ -1,6 +1,8 @@
 package com.example.data
 
+import android.content.Context
 import android.graphics.Bitmap
+import com.example.domain.AutoCandleScheduler
 import com.example.domain.AutoMomentumTracker
 import com.example.domain.LiveCandleSnapshot
 import com.example.domain.PairOcrDetector
@@ -9,6 +11,7 @@ import com.example.domain.ScreenChartAnalyzer
 import com.example.domain.ScreenChartOutcome
 import com.example.domain.SignalAnalyzer
 import com.example.model.BubbleScanState
+import com.example.model.CandleTimeframe
 import com.example.model.SignalResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,19 +22,30 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.ceil
 
 sealed interface ScreenCaptureOutcome {
     data class Captured(val bitmap: Bitmap) : ScreenCaptureOutcome
     data class Failed(val reason: String) : ScreenCaptureOutcome
 }
 
+data class AutoCountdownUiState(
+    val secondsUntilSignal: Int,
+    val nextSignalAtMillis: Long,
+    val isSignalLockedForMinute: Boolean,
+    val timeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
+)
+
 object BubbleStateHolder {
-    const val AUTO_SCAN_INTERVAL_MS = 5_000L
+    const val AUTO_SCAN_INTERVAL_MS = AutoCandleScheduler.WATCH_INTERVAL_MS
 
     private val client = YahooFinanceClient()
     private val autoMomentumTracker = AutoMomentumTracker()
+    val autoScheduler = AutoCandleScheduler()
     private var activeScanJob: Job? = null
-    private var voiceAnnouncementListener: ((SignalResult) -> Unit)? = null
+    private var voiceAnnouncementListener: ((signal: SignalResult, scheduledMinuteIndex: Long?, periodKey: String?) -> Unit)? = null
+    private var preferencesLoaded = false
 
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
@@ -45,8 +59,14 @@ object BubbleStateHolder {
     private val _isVoiceEnabled = MutableStateFlow(true)
     val isVoiceEnabled: StateFlow<Boolean> = _isVoiceEnabled.asStateFlow()
 
+    private val _autoTimeframe = MutableStateFlow(CandleTimeframe.DEFAULT)
+    val autoTimeframe: StateFlow<CandleTimeframe> = _autoTimeframe.asStateFlow()
+
     private val _isAutoScanning = MutableStateFlow(false)
     val isAutoScanning: StateFlow<Boolean> = _isAutoScanning.asStateFlow()
+
+    private val _autoCountdown = MutableStateFlow<AutoCountdownUiState?>(null)
+    val autoCountdown: StateFlow<AutoCountdownUiState?> = _autoCountdown.asStateFlow()
 
     private val _scanState = MutableStateFlow<BubbleScanState>(BubbleScanState.Idle)
     val scanState: StateFlow<BubbleScanState> = _scanState.asStateFlow()
@@ -60,9 +80,15 @@ object BubbleStateHolder {
             activeScanJob?.cancel()
             activeScanJob = null
             autoMomentumTracker.reset()
+            autoScheduler.onAutoModeDisabled()
+            _autoCountdown.value = null
             _isAutoScanning.value = false
             _isExpanded.value = false
             _scanState.value = BubbleScanState.Idle
+        } else if (_isAutoModeEnabled.value) {
+            val now = System.currentTimeMillis()
+            autoScheduler.onAutoModeEnabled(now)
+            updateAutoCountdown(now)
         }
     }
 
@@ -70,10 +96,16 @@ object BubbleStateHolder {
         _isExpanded.value = expanded
     }
 
-    fun setAutoModeEnabled(enabled: Boolean) {
+    fun setAutoModeEnabled(enabled: Boolean, nowMillis: Long = System.currentTimeMillis()) {
         _isAutoModeEnabled.value = enabled
-        if (!enabled) {
+        if (enabled) {
             autoMomentumTracker.reset()
+            autoScheduler.onAutoModeEnabled(nowMillis)
+            updateAutoCountdown(nowMillis)
+        } else {
+            autoScheduler.onAutoModeDisabled()
+            autoMomentumTracker.reset()
+            _autoCountdown.value = null
             _isAutoScanning.value = false
         }
     }
@@ -82,13 +114,64 @@ object BubbleStateHolder {
         _isVoiceEnabled.value = enabled
     }
 
-    fun setVoiceAnnouncementListener(listener: ((SignalResult) -> Unit)?) {
+    fun loadPersistedPreferences(context: Context, nowMillis: Long = System.currentTimeMillis()) {
+        if (preferencesLoaded) return
+        preferencesLoaded = true
+        val saved = AutoPreferencesStore.loadTimeframe(context)
+        _autoTimeframe.value = saved
+        autoScheduler.onTimeframeChanged(saved, nowMillis)
+        if (_isAutoModeEnabled.value) {
+            updateAutoCountdown(nowMillis)
+        }
+    }
+
+    fun setAutoTimeframe(
+        timeframe: CandleTimeframe,
+        context: Context? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+    ) {
+        if (_autoTimeframe.value == timeframe) return
+        _autoTimeframe.value = timeframe
+        if (context != null) {
+            AutoPreferencesStore.saveTimeframe(context, timeframe)
+            preferencesLoaded = true
+        }
+        autoMomentumTracker.reset()
+        autoScheduler.onTimeframeChanged(timeframe, nowMillis)
+        if (_isAutoModeEnabled.value) {
+            updateAutoCountdown(nowMillis)
+        }
+    }
+
+    fun setVoiceAnnouncementListener(listener: ((SignalResult, Long?, String?) -> Unit)?) {
         voiceAnnouncementListener = listener
     }
 
-    private fun notifyVoiceIfEnabled(signal: SignalResult) {
+    fun updateAutoCountdown(nowMillis: Long = System.currentTimeMillis()) {
+        if (!_isAutoModeEnabled.value) {
+            _autoCountdown.value = null
+            return
+        }
+        val tf = autoScheduler.currentTimeframe()
+        val targetMillis = autoScheduler.nextTargetMillis(nowMillis)
+        val remainingMs = (targetMillis - nowMillis).coerceAtLeast(0L)
+        val secondsLeft = ceil(remainingMs / 1_000.0).toInt()
+        val lockedForThisPeriod = autoScheduler.isLockedForCurrentPeriod(nowMillis)
+        _autoCountdown.value = AutoCountdownUiState(
+            secondsUntilSignal = secondsLeft,
+            nextSignalAtMillis = targetMillis,
+            isSignalLockedForMinute = lockedForThisPeriod,
+            timeframe = tf,
+        )
+    }
+
+    private fun notifyVoiceIfEnabled(
+        signal: SignalResult,
+        scheduledMinuteIndex: Long? = null,
+        periodKey: String? = null,
+    ) {
         if (_isVoiceEnabled.value && _isServiceRunning.value) {
-            voiceAnnouncementListener?.invoke(signal)
+            voiceAnnouncementListener?.invoke(signal, scheduledMinuteIndex, periodKey)
         }
     }
 
@@ -176,10 +259,50 @@ object BubbleStateHolder {
     }
 
     /**
-     * Runs one quiet Auto Mode scan cycle using the persistent MediaProjection.
-     * Never triggers permission dialogs, live-data fallback, or the full-screen radar animation.
+     * Silently samples live candle momentum during seconds 00..49 of the minute.
+     * NEVER updates `_lastSignal`, `_scanState`, or triggers voice announcements.
      */
-    suspend fun runAutoScanCycle(
+    suspend fun runAutoWatchCycle(
+        captureScreenFrame: suspend () -> ScreenCaptureOutcome,
+    ) {
+        if (!_isServiceRunning.value || !_isAutoModeEnabled.value) return
+        if (activeScanJob?.isActive == true) return
+        if (_isAutoScanning.value) return
+
+        _isAutoScanning.value = true
+        try {
+            val captureOutcome = captureScreenFrame()
+            if (captureOutcome !is ScreenCaptureOutcome.Captured) return
+            val liveSnapshot = withContext(Dispatchers.Default) {
+                try {
+                    val ocrResult = PairOcrDetector.detectPairAndAxis(captureOutcome.bitmap)
+                    ScreenChartAnalyzer.extractRightmostCandleSnapshot(
+                        bitmap = captureOutcome.bitmap,
+                        pairLabel = ocrResult.pairLabel,
+                    )
+                } finally {
+                    if (!captureOutcome.bitmap.isRecycled) {
+                        captureOutcome.bitmap.recycle()
+                    }
+                }
+            }
+            if (!_isServiceRunning.value || !_isAutoModeEnabled.value) return
+            if (liveSnapshot != null) {
+                autoMomentumTracker.recordAndAssess(liveSnapshot)
+            }
+        } finally {
+            _isAutoScanning.value = false
+        }
+    }
+
+    /**
+     * Executes the single finalized Auto Mode analysis at T-10s of [periodStartMillis]
+     * for [timeframe], applying momentum watched during this candle, updating the signal
+     * ONCE with matching timeframe entry/expiry timing, and speaking ONCE.
+     */
+    suspend fun runAutoFinalSignalCycle(
+        periodStartMillis: Long,
+        timeframe: CandleTimeframe,
         captureScreenFrame: suspend () -> ScreenCaptureOutcome,
     ) {
         if (!_isServiceRunning.value || !_isAutoModeEnabled.value) return
@@ -192,7 +315,7 @@ object BubbleStateHolder {
             if (captureOutcome !is ScreenCaptureOutcome.Captured) {
                 return
             }
-            val (pairLabel, chartOutcome, liveSnapshot) = kotlinx.coroutines.withContext(Dispatchers.Default) {
+            val (pairLabel, chartOutcome, liveSnapshot) = withContext(Dispatchers.Default) {
                 analyzeCapturedBitmapWithLiveCandle(captureOutcome.bitmap)
             }
             if (!_isServiceRunning.value || !_isAutoModeEnabled.value) return
@@ -200,7 +323,7 @@ object BubbleStateHolder {
 
             when (chartOutcome) {
                 is ScreenChartOutcome.Success -> {
-                    val refinedSignal = if (liveSnapshot != null) {
+                    val baseWithMomentum = if (liveSnapshot != null) {
                         val assessment = autoMomentumTracker.recordAndAssess(liveSnapshot)
                         autoMomentumTracker.applyToSignal(chartOutcome.signal, assessment)
                     } else {
@@ -208,9 +331,23 @@ object BubbleStateHolder {
                             shortReason = AutoMomentumTracker.deriveShortReason(chartOutcome.signal),
                         )
                     }
+                    val nextCandleOpenMillis = periodStartMillis + timeframe.periodMs
+                    val refinedSignal = baseWithMomentum.copy(
+                        enterAtMillis = nextCandleOpenMillis,
+                        endsAtMillis = nextCandleOpenMillis + timeframe.periodMs,
+                        expiryLabel = timeframe.expiryLabel,
+                    )
+                    val minuteIndex = AutoCandleScheduler.minuteOf(periodStartMillis + timeframe.triggerOffsetMs)
+                    val periodKey = "${timeframe.shortLabel}:$periodStartMillis"
                     _lastSignal.value = refinedSignal
                     _scanState.value = BubbleScanState.Result(refinedSignal)
-                    notifyVoiceIfEnabled(refinedSignal)
+                    notifyVoiceIfEnabled(
+                        signal = refinedSignal,
+                        scheduledMinuteIndex = minuteIndex,
+                        periodKey = periodKey,
+                    )
+                    // Start fresh momentum tracking for the next candle period
+                    autoMomentumTracker.reset()
                 }
 
                 is ScreenChartOutcome.NoChart, is ScreenChartOutcome.Failure -> {

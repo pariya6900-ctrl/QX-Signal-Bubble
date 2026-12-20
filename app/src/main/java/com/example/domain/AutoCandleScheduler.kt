@@ -1,0 +1,230 @@
+package com.example.domain
+
+import com.example.model.CandleTimeframe
+import kotlin.math.ceil
+import kotlin.math.min
+
+sealed interface AutoTickAction {
+    /** Silently sample momentum during the candle without changing final signal or speaking. */
+    data class SilentWatch(
+        val periodStartMillis: Long,
+        val timeframe: CandleTimeframe,
+        val secondsUntilSignal: Int,
+        val nextDelayMs: Long,
+    ) : AutoTickAction
+
+    /** Emitted at most once per candle period at T-10 seconds before candle close. */
+    data class FireFinalSignal(
+        val periodStartMillis: Long,
+        val timeframe: CandleTimeframe,
+        val targetMillis: Long,
+    ) : AutoTickAction
+
+    /** Idle countdown tick waiting for the next silent watch sample or next candle's T-10s mark. */
+    data class Wait(
+        val periodStartMillis: Long,
+        val timeframe: CandleTimeframe,
+        val secondsUntilSignal: Int,
+        val nextDelayMs: Long,
+    ) : AutoTickAction
+}
+
+/**
+ * Wall-clock scheduler supporting 1m, 2m, and 5m candles and guaranteeing at most one
+ * Auto Mode final signal per candle period, fired 10 seconds before close (T-10s):
+ * - 1m: signals at :50 of each minute (00:50, 01:50, 02:50, ...)
+ * - 2m: signals at 1:50 of each 2-minute boundary (01:50, 03:50, 05:50, ...)
+ * - 5m: signals at 4:50 of each 5-minute boundary (04:50, 09:50, 14:50, ...)
+ *
+ * Rules:
+ * - Deduplicates by candle-period start (`periodStartMillis`) per timeframe AND prevents
+ *   firing twice in the same wall-clock minute across timeframe changes.
+ * - If Auto Mode is enabled (or timeframe is changed) at or after the T-10s point of the
+ *   current candle, skips that candle and waits for the next candle's T-10s.
+ */
+class AutoCandleScheduler(
+    initialTimeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
+    private val watchIntervalMs: Long = WATCH_INTERVAL_MS,
+    private val maxFireLatenessMs: Long = MAX_FIRE_LATENESS_MS,
+    private val preFireQuietWindowMs: Long = PRE_FIRE_QUIET_WINDOW_MS,
+) {
+    private var timeframe: CandleTimeframe = initialTimeframe
+    private var targetPeriodStartMillis: Long? = null
+    private val firedPeriodStartByTimeframe = mutableMapOf<CandleTimeframe, Long>()
+    private var lastFiredMinuteIndex: Long = Long.MIN_VALUE
+    private var lastWatchAtMillis: Long = Long.MIN_VALUE
+
+    @Synchronized
+    fun currentTimeframe(): CandleTimeframe = timeframe
+
+    @Synchronized
+    fun onAutoModeEnabled(nowMillis: Long) {
+        armNextTargetLocked(nowMillis)
+        lastWatchAtMillis = Long.MIN_VALUE
+    }
+
+    @Synchronized
+    fun onAutoModeDisabled() {
+        // Keep fired records so toggling OFF/ON inside the same candle cannot double-fire.
+        targetPeriodStartMillis = null
+        lastWatchAtMillis = Long.MIN_VALUE
+    }
+
+    @Synchronized
+    fun onTimeframeChanged(newTimeframe: CandleTimeframe, nowMillis: Long) {
+        if (timeframe == newTimeframe && targetPeriodStartMillis != null) return
+        timeframe = newTimeframe
+        armNextTargetLocked(nowMillis)
+        lastWatchAtMillis = Long.MIN_VALUE
+    }
+
+    @Synchronized
+    fun nextTargetMillis(nowMillis: Long): Long {
+        val targetStart = ensureTargetPeriodStartLocked(nowMillis)
+        return targetStart + timeframe.triggerOffsetMs
+    }
+
+    @Synchronized
+    fun hasFiredForPeriod(tf: CandleTimeframe, periodStartMillis: Long): Boolean =
+        firedPeriodStartByTimeframe[tf] == periodStartMillis
+
+    @Synchronized
+    fun isLockedForCurrentPeriod(nowMillis: Long): Boolean {
+        val currentStart = periodStartOf(nowMillis, timeframe)
+        val offset = nowMillis - currentStart
+        val targetMinute = minuteOf(currentStart + timeframe.triggerOffsetMs)
+        return firedPeriodStartByTimeframe[timeframe] == currentStart ||
+            offset >= timeframe.triggerOffsetMs ||
+            lastFiredMinuteIndex == targetMinute
+    }
+
+    @Synchronized
+    fun nextAction(nowMillis: Long): AutoTickAction {
+        val tf = timeframe
+        val periodMs = tf.periodMs
+        val currentStart = periodStartOf(nowMillis, tf)
+        var targetStart = ensureTargetPeriodStartLocked(nowMillis)
+
+        // Device slept past an earlier candle period: skip missed signal and retarget cleanly.
+        if (targetStart < currentStart) {
+            targetStart = computeArmedPeriodStartLocked(nowMillis, tf)
+            targetPeriodStartMillis = targetStart
+            lastWatchAtMillis = Long.MIN_VALUE
+        }
+
+        val targetMillis = targetStart + tf.triggerOffsetMs
+
+        // If we drifted past the max fire window of the current target candle, skip to next candle.
+        if (currentStart == targetStart && nowMillis > targetMillis + maxFireLatenessMs) {
+            targetStart = currentStart + periodMs
+            targetPeriodStartMillis = targetStart
+            lastWatchAtMillis = Long.MIN_VALUE
+            val nextTarget = targetStart + tf.triggerOffsetMs
+            val msUntilNext = (nextTarget - nowMillis).coerceAtLeast(MIN_WAIT_MS)
+            return AutoTickAction.Wait(
+                periodStartMillis = targetStart,
+                timeframe = tf,
+                secondsUntilSignal = secondsCeil(msUntilNext),
+                nextDelayMs = min(COUNTDOWN_TICK_MS, msUntilNext),
+            )
+        }
+
+        // Exact T-10s fire window of the armed candle (deduplicated by periodStart & minute).
+        val currentMinute = minuteOf(nowMillis)
+        if (currentStart == targetStart &&
+            nowMillis >= targetMillis &&
+            nowMillis <= targetMillis + maxFireLatenessMs &&
+            firedPeriodStartByTimeframe[tf] != currentStart &&
+            lastFiredMinuteIndex != currentMinute
+        ) {
+            firedPeriodStartByTimeframe[tf] = currentStart
+            lastFiredMinuteIndex = currentMinute
+            targetPeriodStartMillis = currentStart + periodMs
+            lastWatchAtMillis = Long.MIN_VALUE
+            return AutoTickAction.FireFinalSignal(
+                periodStartMillis = currentStart,
+                timeframe = tf,
+                targetMillis = targetMillis,
+            )
+        }
+
+        val msUntilTarget = (targetMillis - nowMillis).coerceAtLeast(MIN_WAIT_MS)
+        val secsUntil = secondsCeil(msUntilTarget)
+
+        // Waiting for the next candle period (enabled/changed after T-10s or already fired).
+        if (targetStart > currentStart) {
+            return AutoTickAction.Wait(
+                periodStartMillis = targetStart,
+                timeframe = tf,
+                secondsUntilSignal = secsUntil,
+                nextDelayMs = min(COUNTDOWN_TICK_MS, msUntilTarget),
+            )
+        }
+
+        // Inside the active candle before T-10s: silently sample momentum at ~5s cadence.
+        val watchDue = lastWatchAtMillis == Long.MIN_VALUE ||
+            (nowMillis - lastWatchAtMillis) >= watchIntervalMs
+        val safeFromFinalWindow = msUntilTarget >= preFireQuietWindowMs
+
+        return if (watchDue && safeFromFinalWindow) {
+            lastWatchAtMillis = nowMillis
+            AutoTickAction.SilentWatch(
+                periodStartMillis = currentStart,
+                timeframe = tf,
+                secondsUntilSignal = secsUntil,
+                nextDelayMs = min(COUNTDOWN_TICK_MS, msUntilTarget),
+            )
+        } else {
+            AutoTickAction.Wait(
+                periodStartMillis = currentStart,
+                timeframe = tf,
+                secondsUntilSignal = secsUntil,
+                nextDelayMs = min(COUNTDOWN_TICK_MS, msUntilTarget),
+            )
+        }
+    }
+
+    private fun armNextTargetLocked(nowMillis: Long) {
+        targetPeriodStartMillis = computeArmedPeriodStartLocked(nowMillis, timeframe)
+    }
+
+    private fun ensureTargetPeriodStartLocked(nowMillis: Long): Long {
+        val existing = targetPeriodStartMillis
+        if (existing != null) return existing
+        val computed = computeArmedPeriodStartLocked(nowMillis, timeframe)
+        targetPeriodStartMillis = computed
+        return computed
+    }
+
+    private fun computeArmedPeriodStartLocked(nowMillis: Long, tf: CandleTimeframe): Long {
+        val currentStart = periodStartOf(nowMillis, tf)
+        val offsetInPeriod = nowMillis - currentStart
+        val targetMinute = minuteOf(currentStart + tf.triggerOffsetMs)
+        return if (offsetInPeriod >= tf.triggerOffsetMs ||
+            firedPeriodStartByTimeframe[tf] == currentStart ||
+            lastFiredMinuteIndex == targetMinute
+        ) {
+            currentStart + tf.periodMs
+        } else {
+            currentStart
+        }
+    }
+
+    private fun secondsCeil(delayMs: Long): Int =
+        ceil(delayMs.coerceAtLeast(0L) / 1_000.0).toInt()
+
+    companion object {
+        const val MINUTE_MS = 60_000L
+        const val TRIGGER_BEFORE_CLOSE_MS = 10_000L
+        const val WATCH_INTERVAL_MS = 5_000L
+        const val MAX_FIRE_LATENESS_MS = 6_000L
+        const val PRE_FIRE_QUIET_WINDOW_MS = 2_500L
+        const val COUNTDOWN_TICK_MS = 1_000L
+        private const val MIN_WAIT_MS = 50L
+
+        fun minuteOf(epochMillis: Long): Long = Math.floorDiv(epochMillis, MINUTE_MS)
+
+        fun periodStartOf(epochMillis: Long, timeframe: CandleTimeframe): Long =
+            Math.floorDiv(epochMillis, timeframe.periodMs) * timeframe.periodMs
+    }
+}
