@@ -104,6 +104,8 @@ fun OverlayBubbleRoot(
     isVoiceEnabled: Boolean = true,
     selectedTimeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
     autoCountdown: AutoCountdownUiState? = null,
+    isGeminiEnabled: Boolean = false,
+    geminiStatusText: String = "OFF",
     onBubbleTap: () -> Unit,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
@@ -130,6 +132,8 @@ fun OverlayBubbleRoot(
                 isVoiceEnabled = isVoiceEnabled,
                 selectedTimeframe = selectedTimeframe,
                 autoCountdown = autoCountdown,
+                isGeminiEnabled = isGeminiEnabled,
+                geminiStatusText = geminiStatusText,
                 onMinimize = onMinimize,
                 onCloseService = onCloseService,
                 onToggleAutoMode = onToggleAutoMode,
@@ -260,6 +264,8 @@ private fun ExpandedSignalCard(
     isVoiceEnabled: Boolean,
     selectedTimeframe: CandleTimeframe,
     autoCountdown: AutoCountdownUiState?,
+    isGeminiEnabled: Boolean,
+    geminiStatusText: String,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
     onToggleAutoMode: () -> Unit,
@@ -372,6 +378,11 @@ private fun ExpandedSignalCard(
             if (isAutoModeEnabled && autoCountdown != null) {
                 AutoModeCountdownBar(countdown = autoCountdown)
             }
+
+            GeminiOverlayStatusBar(
+                isGeminiEnabled = isGeminiEnabled,
+                geminiStatusText = geminiStatusText,
+            )
 
             HorizontalDivider(color = QxBorderSubtle, thickness = 1.dp)
 
@@ -631,6 +642,77 @@ private fun AutoModeCountdownBar(
                 fontWeight = FontWeight.Bold,
                 fontSize = 11.sp,
                 color = QxCyan,
+            )
+        }
+    }
+}
+
+@Composable
+private fun GeminiOverlayStatusBar(
+    isGeminiEnabled: Boolean,
+    geminiStatusText: String,
+) {
+    val isWarningStatus = isGeminiEnabled && (
+        geminiStatusText.contains("missing", ignoreCase = true) ||
+            geminiStatusText.contains("invalid", ignoreCase = true) ||
+            geminiStatusText.contains("quota", ignoreCase = true) ||
+            geminiStatusText.contains("limit", ignoreCase = true) ||
+            geminiStatusText.contains("error", ignoreCase = true) ||
+            geminiStatusText.contains("timed out", ignoreCase = true) ||
+            geminiStatusText.contains("unavailable", ignoreCase = true) ||
+            geminiStatusText.contains("busy", ignoreCase = true) ||
+            geminiStatusText.contains("bad response", ignoreCase = true)
+        )
+    val accent = when {
+        !isGeminiEnabled -> QxTextMuted
+        isWarningStatus -> QxAmber
+        else -> QxCyan
+    }
+    val prefix = if (isGeminiEnabled) "GEMINI: ON" else "GEMINI: OFF"
+    val detail = if (isGeminiEnabled) geminiStatusText else "Local only"
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 3.dp)
+            .testTag("gemini_overlay_status"),
+        shape = RoundedCornerShape(8.dp),
+        color = QxNavyCard,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isGeminiEnabled) accent.copy(alpha = 0.45f) else QxBorderSubtle,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent),
+            )
+            Text(
+                text = prefix,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 9.sp,
+                color = accent,
+                maxLines = 1,
+            )
+            Text(
+                text = "• $detail",
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 9.sp,
+                color = if (isWarningStatus) QxAmber else QxTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
     }

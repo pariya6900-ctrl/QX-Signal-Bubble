@@ -107,6 +107,7 @@ class FloatingBubbleService : Service() {
     private val voicePolicy = VoiceAnnouncementPolicy()
     private var voiceSpeaker: SignalVoiceSpeaker? = null
     private var autoScanJob: Job? = null
+    private var geminiPrefetchJob: Job? = null
     private var autoObserversStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -220,8 +221,32 @@ class FloatingBubbleService : Service() {
         autoScanJob = serviceScope.launch {
             while (isActive && !isStoppingService && BubbleStateHolder.isAutoModeEnabled.value) {
                 val now = System.currentTimeMillis()
-                val action = BubbleStateHolder.autoScheduler.nextAction(now)
-                BubbleStateHolder.updateAutoCountdown(now)
+
+                // Fire at most one non-blocking Gemini vision pre-fetch per candle (~50% mark)
+                if (BubbleStateHolder.isServiceRunning.value && BubbleStateHolder.isGeminiReady()) {
+                    val geminiPeriodStart = BubbleStateHolder.autoScheduler.shouldTriggerGeminiNow(now)
+                    if (geminiPeriodStart != null && geminiPrefetchJob?.isActive != true) {
+                        val tf = BubbleStateHolder.autoScheduler.currentTimeframe()
+                        val captureOutcome = captureSingleScreenFrame(
+                            allowConsentPrompt = false,
+                            hideOverlay = isCurrentlyExpanded,
+                        )
+                        if (captureOutcome is ScreenCaptureOutcome.Captured) {
+                            geminiPrefetchJob = serviceScope.launch(Dispatchers.IO) {
+                                BubbleStateHolder.fetchAndCacheGeminiOpinion(
+                                    context = this@FloatingBubbleService,
+                                    periodStartMillis = geminiPeriodStart,
+                                    timeframe = tf,
+                                    bitmap = captureOutcome.bitmap,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val nowAfterPrefetch = System.currentTimeMillis()
+                val action = BubbleStateHolder.autoScheduler.nextAction(nowAfterPrefetch)
+                BubbleStateHolder.updateAutoCountdown(nowAfterPrefetch)
 
                 when (action) {
                     is AutoTickAction.FireFinalSignal -> {
@@ -269,6 +294,8 @@ class FloatingBubbleService : Service() {
     private fun stopAutoScanLoop() {
         autoScanJob?.cancel()
         autoScanJob = null
+        geminiPrefetchJob?.cancel()
+        geminiPrefetchJob = null
     }
 
     private fun stopAutoModeAndVoice() {
@@ -386,6 +413,8 @@ class FloatingBubbleService : Service() {
                 val isVoiceEnabled by BubbleStateHolder.isVoiceEnabled.collectAsStateWithLifecycle()
                 val autoTimeframe by BubbleStateHolder.autoTimeframe.collectAsStateWithLifecycle()
                 val autoCountdown by BubbleStateHolder.autoCountdown.collectAsStateWithLifecycle()
+                val isGeminiEnabled by BubbleStateHolder.isGeminiEnabled.collectAsStateWithLifecycle()
+                val geminiStatusText by BubbleStateHolder.geminiStatusText.collectAsStateWithLifecycle()
 
                 OverlayBubbleRoot(
                     isExpanded = isExpanded,
@@ -395,6 +424,8 @@ class FloatingBubbleService : Service() {
                     isVoiceEnabled = isVoiceEnabled,
                     selectedTimeframe = autoTimeframe,
                     autoCountdown = autoCountdown,
+                    isGeminiEnabled = isGeminiEnabled,
+                    geminiStatusText = geminiStatusText,
                     onBubbleTap = { BubbleStateHolder.setExpanded(true) },
                     onMinimize = { BubbleStateHolder.setExpanded(false) },
                     onCloseService = { stopBubbleService() },
@@ -416,6 +447,7 @@ class FloatingBubbleService : Service() {
                                     hideOverlay = true,
                                 )
                             },
+                            geminiContext = this@FloatingBubbleService,
                         )
                     },
                 )

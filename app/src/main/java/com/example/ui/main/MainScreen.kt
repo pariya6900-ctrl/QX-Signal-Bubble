@@ -29,29 +29,41 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +74,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,6 +109,10 @@ fun MainScreen(
     isAutoModeEnabled: Boolean = false,
     isVoiceEnabled: Boolean = true,
     selectedTimeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
+    isGeminiEnabled: Boolean = false,
+    hasGeminiApiKey: Boolean = false,
+    geminiMaskedKey: String? = null,
+    geminiStatusText: String = "OFF",
     permissions: PermissionUiState,
     screenConsentStatus: ScreenConsentStatus,
     lastSignal: SignalResult?,
@@ -106,6 +124,9 @@ fun MainScreen(
     onToggleAutoMode: (Boolean) -> Unit = {},
     onToggleVoice: (Boolean) -> Unit = {},
     onSelectTimeframe: (CandleTimeframe) -> Unit = {},
+    onToggleGemini: (Boolean) -> Unit = {},
+    onSaveGeminiKey: (String) -> Boolean = { false },
+    onClearGeminiKey: () -> Unit = {},
 ) {
     Scaffold(
         containerColor = QxNavyDeep,
@@ -161,6 +182,16 @@ fun MainScreen(
                     onToggleAutoMode = onToggleAutoMode,
                     onToggleVoice = onToggleVoice,
                     onSelectTimeframe = onSelectTimeframe,
+                )
+
+                GeminiSettingsCard(
+                    isGeminiEnabled = isGeminiEnabled,
+                    hasGeminiApiKey = hasGeminiApiKey,
+                    geminiMaskedKey = geminiMaskedKey,
+                    geminiStatusText = geminiStatusText,
+                    onToggleGemini = onToggleGemini,
+                    onSaveGeminiKey = onSaveGeminiKey,
+                    onClearGeminiKey = onClearGeminiKey,
                 )
 
                 PrimaryControlSection(
@@ -864,6 +895,327 @@ private fun AutoModeCard(
                     ),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun GeminiSettingsCard(
+    isGeminiEnabled: Boolean,
+    hasGeminiApiKey: Boolean,
+    geminiMaskedKey: String?,
+    geminiStatusText: String,
+    onToggleGemini: (Boolean) -> Unit,
+    onSaveGeminiKey: (String) -> Boolean,
+    onClearGeminiKey: () -> Unit,
+) {
+    var keyInput by remember { mutableStateOf("") }
+    var showKeyText by remember { mutableStateOf(false) }
+    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+
+    val isWarningStatus = isGeminiEnabled && (
+        geminiStatusText.contains("missing", ignoreCase = true) ||
+            geminiStatusText.contains("invalid", ignoreCase = true) ||
+            geminiStatusText.contains("quota", ignoreCase = true) ||
+            geminiStatusText.contains("limit", ignoreCase = true) ||
+            geminiStatusText.contains("error", ignoreCase = true) ||
+            geminiStatusText.contains("timed out", ignoreCase = true) ||
+            geminiStatusText.contains("unavailable", ignoreCase = true) ||
+            geminiStatusText.contains("busy", ignoreCase = true) ||
+            geminiStatusText.contains("bad response", ignoreCase = true)
+        )
+    val accentColor = when {
+        !isGeminiEnabled -> QxTextSecondary
+        isWarningStatus -> QxAmber
+        else -> QxCyan
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("gemini_settings_card"),
+        shape = RoundedCornerShape(18.dp),
+        color = QxNavySurface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isGeminiEnabled) accentColor.copy(alpha = 0.5f) else QxBorderSubtle,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.gemini_card_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = QxTextPrimary,
+                    )
+                }
+
+                Surface(
+                    color = accentColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = if (isGeminiEnabled) "GEMINI: ON" else "GEMINI: OFF",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = accentColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.gemini_card_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = QxTextSecondary,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.gemini_toggle_label),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = QxTextPrimary,
+                    )
+                    Text(
+                        text = stringResource(R.string.gemini_toggle_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = QxTextSecondary,
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = isGeminiEnabled,
+                    onCheckedChange = onToggleGemini,
+                    modifier = Modifier.testTag("gemini_switch"),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = QxNavyDeep,
+                        checkedTrackColor = QxCyan,
+                        uncheckedThumbColor = QxTextSecondary,
+                        uncheckedTrackColor = QxNavyCard,
+                        uncheckedBorderColor = QxBorderSubtle,
+                    ),
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gemini_status_banner"),
+                shape = RoundedCornerShape(10.dp),
+                color = QxNavyCard,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isWarningStatus) QxAmber.copy(alpha = 0.55f) else QxBorderSubtle,
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "Gemini: ${if (isGeminiEnabled) "ON" else "OFF"} • $geminiStatusText",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = if (isWarningStatus) QxAmber else if (isGeminiEnabled) QxCyan else QxTextSecondary,
+                        modifier = Modifier.testTag("gemini_status_text"),
+                    )
+                    Text(
+                        text = if (hasGeminiApiKey && !geminiMaskedKey.isNullOrEmpty()) {
+                            stringResource(R.string.gemini_saved_key_prefix, geminiMaskedKey)
+                        } else {
+                            stringResource(R.string.gemini_no_key_saved)
+                        },
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = if (hasGeminiApiKey) QxGreen else QxTextMuted,
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = keyInput,
+                onValueChange = {
+                    keyInput = it
+                    feedbackMessage = null
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gemini_api_key_input"),
+                singleLine = true,
+                label = {
+                    Text(text = stringResource(R.string.gemini_key_input_label))
+                },
+                placeholder = {
+                    Text(
+                        text = if (hasGeminiApiKey) {
+                            stringResource(R.string.gemini_key_replace_placeholder)
+                        } else {
+                            stringResource(R.string.gemini_key_input_placeholder)
+                        },
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Key,
+                        contentDescription = null,
+                        tint = QxCyan,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailingIcon = {
+                    IconButton(
+                        onClick = { showKeyText = !showKeyText },
+                        modifier = Modifier.testTag("gemini_key_visibility_toggle"),
+                    ) {
+                        Icon(
+                            imageVector = if (showKeyText) {
+                                Icons.Rounded.VisibilityOff
+                            } else {
+                                Icons.Rounded.Visibility
+                            },
+                            contentDescription = if (showKeyText) {
+                                stringResource(R.string.gemini_hide_key)
+                            } else {
+                                stringResource(R.string.gemini_show_key)
+                            },
+                            tint = QxTextSecondary,
+                        )
+                    }
+                },
+                visualTransformation = if (showKeyText) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = QxCyan,
+                    unfocusedBorderColor = QxBorderSubtle,
+                    focusedTextColor = QxTextPrimary,
+                    unfocusedTextColor = QxTextPrimary,
+                    focusedLabelColor = QxCyan,
+                    unfocusedLabelColor = QxTextSecondary,
+                    focusedPlaceholderColor = QxTextMuted,
+                    unfocusedPlaceholderColor = QxTextMuted,
+                    cursorColor = QxCyan,
+                    focusedContainerColor = QxNavyCard,
+                    unfocusedContainerColor = QxNavyCard,
+                ),
+            )
+
+            feedbackMessage?.let { message ->
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = QxCyan,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = {
+                        val saved = onSaveGeminiKey(keyInput)
+                        if (saved) {
+                            keyInput = ""
+                            showKeyText = false
+                            feedbackMessage = "API key saved privately on this device."
+                        } else {
+                            feedbackMessage = "Paste a Gemini API key before saving."
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("gemini_save_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = QxCyan,
+                        contentColor = QxNavyDeep,
+                    ),
+                ) {
+                    Text(
+                        text = stringResource(R.string.gemini_save_key),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        onClearGeminiKey()
+                        keyInput = ""
+                        showKeyText = false
+                        feedbackMessage = if (hasGeminiApiKey) {
+                            "Saved API key cleared from this device."
+                        } else {
+                            "No saved API key to clear."
+                        }
+                    },
+                    enabled = hasGeminiApiKey || keyInput.isNotEmpty(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("gemini_clear_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (hasGeminiApiKey || keyInput.isNotEmpty()) {
+                            QxRed.copy(alpha = 0.7f)
+                        } else {
+                            QxBorderSubtle
+                        },
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = QxRed,
+                        disabledContentColor = QxTextMuted,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.gemini_clear_key),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.gemini_local_only_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = QxTextMuted,
+            )
         }
     }
 }

@@ -51,6 +51,7 @@ class AutoCandleScheduler(
     private var timeframe: CandleTimeframe = initialTimeframe
     private var targetPeriodStartMillis: Long? = null
     private val firedPeriodStartByTimeframe = mutableMapOf<CandleTimeframe, Long>()
+    private val geminiRequestedPeriodStartByTimeframe = mutableMapOf<CandleTimeframe, Long>()
     private var lastFiredMinuteIndex: Long = Long.MIN_VALUE
     private var lastWatchAtMillis: Long = Long.MIN_VALUE
 
@@ -96,6 +97,31 @@ class AutoCandleScheduler(
         return firedPeriodStartByTimeframe[timeframe] == currentStart ||
             offset >= timeframe.triggerOffsetMs ||
             lastFiredMinuteIndex == targetMinute
+    }
+
+    /**
+     * Returns the current candle's `periodStartMillis` at most ONCE per candle period
+     * when it is time to pre-fetch a Gemini vision opinion (at ~50% through the candle,
+     * leaving at least [GEMINI_PRE_CLOSE_CUTOFF_MS] before the T-5s deadline).
+     * Never delays or blocks [nextAction].
+     */
+    @Synchronized
+    fun shouldTriggerGeminiNow(nowMillis: Long): Long? {
+        val tf = timeframe
+        val currentStart = periodStartOf(nowMillis, tf)
+        val targetStart = ensureTargetPeriodStartLocked(nowMillis)
+        if (targetStart != currentStart) return null
+        if (firedPeriodStartByTimeframe[tf] == currentStart) return null
+        if (geminiRequestedPeriodStartByTimeframe[tf] == currentStart) return null
+
+        val offsetInPeriod = nowMillis - currentStart
+        val latestSafeOffset = tf.triggerOffsetMs - GEMINI_PRE_CLOSE_CUTOFF_MS
+        if (offsetInPeriod < tf.geminiOffsetMs || offsetInPeriod >= latestSafeOffset) {
+            return null
+        }
+
+        geminiRequestedPeriodStartByTimeframe[tf] = currentStart
+        return currentStart
     }
 
     @Synchronized
@@ -219,6 +245,7 @@ class AutoCandleScheduler(
         const val WATCH_INTERVAL_MS = 5_000L
         const val MAX_FIRE_LATENESS_MS = 3_500L
         const val PRE_FIRE_QUIET_WINDOW_MS = 2_500L
+        const val GEMINI_PRE_CLOSE_CUTOFF_MS = 10_000L
         const val COUNTDOWN_TICK_MS = 1_000L
         private const val MIN_WAIT_MS = 50L
 

@@ -28,6 +28,10 @@ class MainViewModel : ViewModel() {
     val isAutoModeEnabled: StateFlow<Boolean> = BubbleStateHolder.isAutoModeEnabled
     val isVoiceEnabled: StateFlow<Boolean> = BubbleStateHolder.isVoiceEnabled
     val autoTimeframe: StateFlow<CandleTimeframe> = BubbleStateHolder.autoTimeframe
+    val isGeminiEnabled: StateFlow<Boolean> = BubbleStateHolder.isGeminiEnabled
+    val hasGeminiApiKey: StateFlow<Boolean> = BubbleStateHolder.hasGeminiApiKey
+    val geminiMaskedKey: StateFlow<String?> = BubbleStateHolder.geminiMaskedKey
+    val geminiStatusText: StateFlow<String> = BubbleStateHolder.geminiStatusText
     val lastSignal: StateFlow<SignalResult?> = BubbleStateHolder.lastSignal
     val screenConsentStatus: StateFlow<ScreenConsentStatus> = ScreenCaptureStore.consentStatus
 
@@ -48,6 +52,18 @@ class MainViewModel : ViewModel() {
 
     fun setAutoTimeframe(context: Context, timeframe: CandleTimeframe) {
         BubbleStateHolder.setAutoTimeframe(timeframe, context = context)
+    }
+
+    fun setGeminiEnabled(context: Context, enabled: Boolean) {
+        BubbleStateHolder.setGeminiEnabled(context, enabled)
+    }
+
+    fun saveGeminiApiKey(context: Context, rawKey: String): Boolean {
+        return BubbleStateHolder.saveGeminiApiKey(context, rawKey)
+    }
+
+    fun clearGeminiApiKey(context: Context) {
+        BubbleStateHolder.clearGeminiApiKey(context)
     }
 
     fun refreshPermissions(context: Context) {

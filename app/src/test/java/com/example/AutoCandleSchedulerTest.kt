@@ -210,4 +210,65 @@ class AutoCandleSchedulerTest {
         assertFalse(scheduler.hasFiredForPeriod(CandleTimeframe.M5, base10m + 5 * oneMin))
         assertEquals(base10m + 14 * oneMin + 55_000L, scheduler.nextTargetMillis(late))
     }
+
+    @Test
+    fun geminiPrefetch_oneMinute_firesOnceAt30sAndSkipsWithin10sOfTMinus5s() {
+        val scheduler = AutoCandleScheduler(initialTimeframe = CandleTimeframe.M1)
+        scheduler.onAutoModeEnabled(base10m + 5_000L)
+
+        // Before 00:30 -> null
+        assertEquals(null, scheduler.shouldTriggerGeminiNow(base10m + 29_999L))
+
+        // At 00:30 -> triggers once for candle base10m
+        assertEquals(base10m, scheduler.shouldTriggerGeminiNow(base10m + 30_000L))
+
+        // Re-entry in same candle -> null (deduplicated)
+        assertEquals(null, scheduler.shouldTriggerGeminiNow(base10m + 35_000L))
+        assertEquals(null, scheduler.shouldTriggerGeminiNow(base10m + 44_000L))
+
+        // T-5s final signal STILL fires strictly on time at 00:55
+        val fire = scheduler.nextAction(base10m + 55_000L)
+        assertTrue(fire is AutoTickAction.FireFinalSignal)
+        assertEquals(base10m, (fire as AutoTickAction.FireFinalSignal).periodStartMillis)
+
+        // Next candle 01:00 -> if first check is at 01:45 (only 10s before 01:55), skip to avoid late call
+        assertEquals(null, scheduler.shouldTriggerGeminiNow(base10m + oneMin + 45_000L))
+
+        // T-5s still fires strictly on time even when Gemini was skipped
+        assertTrue(scheduler.nextAction(base10m + oneMin + 55_000L) is AutoTickAction.FireFinalSignal)
+    }
+
+    @Test
+    fun geminiPrefetch_twoMinutesAndFiveMinutes_firesOncePerCandleAtHalfway() {
+        // 2m candle: halfway is 1:00, cutoff is 1:55 - 0:10 = 1:45
+        val s2 = AutoCandleScheduler(initialTimeframe = CandleTimeframe.M2)
+        s2.onAutoModeEnabled(base10m + 5_000L)
+        assertEquals(null, s2.shouldTriggerGeminiNow(base10m + 59_000L))
+        assertEquals(base10m, s2.shouldTriggerGeminiNow(base10m + oneMin))
+        assertEquals(null, s2.shouldTriggerGeminiNow(base10m + oneMin + 20_000L))
+        assertTrue(s2.nextAction(base10m + oneMin + 55_000L) is AutoTickAction.FireFinalSignal)
+        // Next 2m candle (02:00 - 03:59) triggers at 03:00
+        assertEquals(base10m + 2 * oneMin, s2.shouldTriggerGeminiNow(base10m + 3 * oneMin))
+        assertEquals(null, s2.shouldTriggerGeminiNow(base10m + 3 * oneMin + 10_000L))
+
+        // 5m candle: halfway is 2:30, cutoff is 4:55 - 0:10 = 4:45
+        val s5 = AutoCandleScheduler(initialTimeframe = CandleTimeframe.M5)
+        s5.onAutoModeEnabled(base10m + 5_000L)
+        assertEquals(null, s5.shouldTriggerGeminiNow(base10m + 2 * oneMin + 29_999L))
+        assertEquals(base10m, s5.shouldTriggerGeminiNow(base10m + 2 * oneMin + 30_000L))
+        assertEquals(null, s5.shouldTriggerGeminiNow(base10m + 3 * oneMin))
+        assertTrue(s5.nextAction(base10m + 4 * oneMin + 55_000L) is AutoTickAction.FireFinalSignal)
+        // Next 5m candle (05:00 - 09:59) triggers at 07:30
+        assertEquals(base10m + 5 * oneMin, s5.shouldTriggerGeminiNow(base10m + 7 * oneMin + 30_000L))
+    }
+
+    @Test
+    fun geminiPrefetch_enabledAfterTMinus5s_doesNotRequestForSkippedCandle() {
+        val scheduler = AutoCandleScheduler(initialTimeframe = CandleTimeframe.M1)
+        scheduler.onAutoModeEnabled(base10m + 56_000L)
+        assertEquals(null, scheduler.shouldTriggerGeminiNow(base10m + 56_000L))
+        // Still skips to next minute's candle 01:00
+        assertEquals(null, scheduler.shouldTriggerGeminiNow(base10m + oneMin + 20_000L))
+        assertEquals(base10m + oneMin, scheduler.shouldTriggerGeminiNow(base10m + oneMin + 30_000L))
+    }
 }

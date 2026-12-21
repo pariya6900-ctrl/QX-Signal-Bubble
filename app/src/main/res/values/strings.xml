@@ -30,4 +30,18 @@
     <string name="auto_timeframe_hint">1m → :55  •  2m → 1:55 / 3:55  •  5m → 4:55 / 9:55</string>
     <string name="voice_toggle_label">Voice Alerts</string>
     <string name="voice_toggle_hint">Speaks UP / DOWN with confidence and short reason</string>
+    <string name="gemini_card_title">Gemini Vision (Optional)</string>
+    <string name="gemini_card_desc">Add your own Gemini API key to blend a second chart opinion into Auto Mode and manual scans. Your T-5s signal never waits for Gemini.</string>
+    <string name="gemini_toggle_label">Use Gemini Hybrid Analysis</string>
+    <string name="gemini_toggle_hint">Pre-checks halfway through each candle; falls back to local anytime</string>
+    <string name="gemini_key_input_label">Your Gemini API Key</string>
+    <string name="gemini_key_input_placeholder">Paste key (stored locally only)</string>
+    <string name="gemini_key_replace_placeholder">Paste a new key to replace saved key</string>
+    <string name="gemini_saved_key_prefix">Saved key: %1$s</string>
+    <string name="gemini_no_key_saved">No key saved on this device</string>
+    <string name="gemini_save_key">Save</string>
+    <string name="gemini_clear_key">Clear</string>
+    <string name="gemini_show_key">Show API key</string>
+    <string name="gemini_hide_key">Hide API key</string>
+    <string name="gemini_local_only_note">Stored privately on this phone only (excluded from cloud backup and device transfer). Sent only to Gemini over HTTPS in request headers and never logged.</string>
 </resources>
