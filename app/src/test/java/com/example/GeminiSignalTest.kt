@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.data.GeminiSettingsStore
+import com.example.data.GeminiVisionClient
+import com.example.domain.GeminiCallResult
 import com.example.domain.GeminiJsonParser
 import com.example.domain.GeminiOpinion
 import com.example.domain.GeminiSignalCombiner
@@ -205,5 +207,203 @@ class GeminiSignalTest {
         val masked = GeminiSettingsStore.maskKey(fakeKey)
         assertEquals("••••••••9876", masked)
         assertFalse(masked.contains("placeholder"))
+    }
+
+    // --- Model fallback & caching tests ---
+
+    @Test
+    fun modelFallbackOrder_matchesExactRequestedOrder() {
+        assertEquals(
+            listOf(
+                "gemini-3.8-flash",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-flash-latest",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+                "gemini-2.0-flash-lite",
+            ),
+            GeminiVisionClient.MODEL_FALLBACK_ORDER,
+        )
+    }
+
+    @Test
+    fun shouldFallback_onlyForUnavailableOrNotFoundOrNotSupported() {
+        assertTrue(GeminiVisionClient.shouldFallbackToNextModel(404, """{"error":{"message":"not found"}}"""))
+        assertTrue(
+            GeminiVisionClient.shouldFallbackToNextModel(
+                400,
+                """{"error":{"message":"models/gemini-2.5-flash is not supported for generateContent"}}""",
+            ),
+        )
+        assertTrue(
+            GeminiVisionClient.shouldFallbackToNextModel(
+                400,
+                """{"error":{"message":"Model unavailable for this project"}}""",
+            ),
+        )
+        assertTrue(
+            GeminiVisionClient.shouldFallbackToNextModel(
+                400,
+                """{"error":{"status":"NOT_FOUND","message":"Requested model not found"}}""",
+            ),
+        )
+
+        // Must NOT fall through for invalid key, quota, server error, or generic 400
+        assertFalse(GeminiVisionClient.shouldFallbackToNextModel(400, """{"error":{"message":"API key not valid"}}"""))
+        assertFalse(GeminiVisionClient.shouldFallbackToNextModel(400, """{"error":{"message":"API_KEY_INVALID"}}"""))
+        assertFalse(GeminiVisionClient.shouldFallbackToNextModel(400, """{"error":{"message":"Invalid image data"}}"""))
+        assertFalse(GeminiVisionClient.shouldFallbackToNextModel(401, "Unauthorized"))
+        assertFalse(GeminiVisionClient.shouldFallbackToNextModel(403, "Forbidden"))
+        assertFalse(GeminiVisionClient.shouldFallbackToNextModel(429, "Quota exceeded"))
+        assertFalse(GeminiVisionClient.shouldFallbackToNextModel(503, "Server busy"))
+    }
+
+    @Test
+    fun executeWithFallback_triesNextModelsCachesWinnerAndResumesWhenCacheBreaks() {
+        val client = GeminiVisionClient()
+        val cacheEvents = mutableListOf<String?>()
+        val attempted1 = mutableListOf<String>()
+        val validJson = """{"direction":"CALL","confidence":70,"reason":"trend up","pullback_warning":false}"""
+
+        // Call 1: 3.8 returns 404, 3.6 returns 400 not-supported, 3.5-lite succeeds
+        val res1 = client.executeWithFallback(
+            periodKey = "1m:60000",
+            nowMillis = 5000L,
+            onModelCacheChanged = { cacheEvents.add(it) },
+            extractText = { it },
+        ) { model ->
+            attempted1.add(model)
+            when (model) {
+                "gemini-3.8-flash" -> GeminiVisionClient.SingleModelOutcome.HttpResponse(404, "not found")
+                "gemini-3.6-flash" -> GeminiVisionClient.SingleModelOutcome.HttpResponse(
+                    400,
+                    "Model is not supported for generateContent",
+                )
+                "gemini-3.5-flash-lite" -> GeminiVisionClient.SingleModelOutcome.HttpResponse(200, validJson)
+                else -> throw AssertionError("Unexpected fallback to $model")
+            }
+        }
+
+        assertTrue(res1 is GeminiCallResult.Success)
+        assertEquals("gemini-3.5-flash-lite", (res1 as GeminiCallResult.Success).modelUsed)
+        assertEquals(
+            listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
+            attempted1,
+        )
+        assertEquals("gemini-3.5-flash-lite", client.getCachedModel())
+        assertEquals(listOf("gemini-3.5-flash-lite"), cacheEvents)
+
+        // Call 2: uses cached model directly (single call)
+        val attempted2 = mutableListOf<String>()
+        val res2 = client.executeWithFallback(
+            extractText = { it },
+        ) { model ->
+            attempted2.add(model)
+            GeminiVisionClient.SingleModelOutcome.HttpResponse(200, validJson)
+        }
+        assertTrue(res2 is GeminiCallResult.Success)
+        assertEquals(listOf("gemini-3.5-flash-lite"), attempted2)
+        assertEquals("gemini-3.5-flash-lite", (res2 as GeminiCallResult.Success).modelUsed)
+
+        // Call 3: cached model later becomes 404 -> clears cache and falls back to 3.8-flash
+        cacheEvents.clear()
+        val attempted3 = mutableListOf<String>()
+        val res3 = client.executeWithFallback(
+            onModelCacheChanged = { cacheEvents.add(it) },
+            extractText = { it },
+        ) { model ->
+            attempted3.add(model)
+            when (model) {
+                "gemini-3.5-flash-lite" -> GeminiVisionClient.SingleModelOutcome.HttpResponse(404, "deprecated")
+                "gemini-3.8-flash" -> GeminiVisionClient.SingleModelOutcome.HttpResponse(200, validJson)
+                else -> throw AssertionError("Unexpected fallback to $model")
+            }
+        }
+        assertTrue(res3 is GeminiCallResult.Success)
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash"), attempted3)
+        assertEquals("gemini-3.8-flash", (res3 as GeminiCallResult.Success).modelUsed)
+        assertEquals("gemini-3.8-flash", client.getCachedModel())
+        assertEquals(listOf(null, "gemini-3.8-flash"), cacheEvents)
+    }
+
+    @Test
+    fun executeWithFallback_allModelsUnavailable_returnsPlainMessage() {
+        val client = GeminiVisionClient()
+        val attempted = mutableListOf<String>()
+        val result = client.executeWithFallback(
+            extractText = { it },
+        ) { model ->
+            attempted.add(model)
+            GeminiVisionClient.SingleModelOutcome.HttpResponse(404, "model not found")
+        }
+
+        assertEquals(GeminiVisionClient.MODEL_FALLBACK_ORDER, attempted)
+        assertTrue(result is GeminiCallResult.Failure)
+        assertEquals(
+            "No Gemini model available for this key",
+            (result as GeminiCallResult.Failure).userMessage,
+        )
+    }
+
+    @Test
+    fun executeWithFallback_stopsImmediatelyOnInvalidKeyQuotaNetworkOrEmptyResponse() {
+        val client = GeminiVisionClient()
+
+        // Invalid key (403)
+        val a403 = mutableListOf<String>()
+        val r403 = client.executeWithFallback(extractText = { it }) { model ->
+            a403.add(model)
+            GeminiVisionClient.SingleModelOutcome.HttpResponse(403, "Forbidden")
+        }
+        assertEquals(listOf("gemini-3.8-flash"), a403)
+        assertEquals("Invalid API key", (r403 as GeminiCallResult.Failure).userMessage)
+
+        // Invalid key (400 API_KEY_INVALID)
+        val a400 = mutableListOf<String>()
+        val r400 = client.executeWithFallback(extractText = { it }) { model ->
+            a400.add(model)
+            GeminiVisionClient.SingleModelOutcome.HttpResponse(400, """{"error":{"message":"API key not valid"}}""")
+        }
+        assertEquals(listOf("gemini-3.8-flash"), a400)
+        assertEquals("Invalid API key", (r400 as GeminiCallResult.Failure).userMessage)
+
+        // Quota (429)
+        val a429 = mutableListOf<String>()
+        val r429 = client.executeWithFallback(extractText = { it }) { model ->
+            a429.add(model)
+            GeminiVisionClient.SingleModelOutcome.HttpResponse(429, "Rate limit")
+        }
+        assertEquals(listOf("gemini-3.8-flash"), a429)
+        assertEquals("Quota or rate limit reached", (r429 as GeminiCallResult.Failure).userMessage)
+
+        // Timeout / Network
+        val aNet = mutableListOf<String>()
+        val rNet = client.executeWithFallback(extractText = { it }) { model ->
+            aNet.add(model)
+            GeminiVisionClient.SingleModelOutcome.TerminalFailure("Gemini timed out")
+        }
+        assertEquals(listOf("gemini-3.8-flash"), aNet)
+        assertEquals("Gemini timed out", (rNet as GeminiCallResult.Failure).userMessage)
+
+        // Safety / empty response (HTTP 200 with null text)
+        val aEmpty = mutableListOf<String>()
+        val rEmpty = client.executeWithFallback(extractText = { null }) { model ->
+            aEmpty.add(model)
+            GeminiVisionClient.SingleModelOutcome.HttpResponse(200, """{"candidates":[]}""")
+        }
+        assertEquals(listOf("gemini-3.8-flash"), aEmpty)
+        assertEquals("Bad response from Gemini", (rEmpty as GeminiCallResult.Failure).userMessage)
+    }
+
+    @Test
+    fun seedCachedModel_ignoresUnknownModels() {
+        val client = GeminiVisionClient()
+        client.seedCachedModel("gemini-unknown-99")
+        assertNull(client.getCachedModel())
+        client.seedCachedModel("gemini-3.6-flash")
+        assertEquals("gemini-3.6-flash", client.getCachedModel())
+        assertEquals("gemini-3.6-flash", GeminiVisionClient.buildCandidateModels(client.getCachedModel()).first())
     }
 }

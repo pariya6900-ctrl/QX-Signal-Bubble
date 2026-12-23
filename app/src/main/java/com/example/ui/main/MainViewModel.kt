@@ -32,6 +32,10 @@ class MainViewModel : ViewModel() {
     val hasGeminiApiKey: StateFlow<Boolean> = BubbleStateHolder.hasGeminiApiKey
     val geminiMaskedKey: StateFlow<String?> = BubbleStateHolder.geminiMaskedKey
     val geminiStatusText: StateFlow<String> = BubbleStateHolder.geminiStatusText
+    val isOpenRouterEnabled: StateFlow<Boolean> = BubbleStateHolder.isOpenRouterEnabled
+    val hasOpenRouterApiKey: StateFlow<Boolean> = BubbleStateHolder.hasOpenRouterApiKey
+    val openRouterMaskedKey: StateFlow<String?> = BubbleStateHolder.openRouterMaskedKey
+    val openRouterStatusText: StateFlow<String> = BubbleStateHolder.openRouterStatusText
     val lastSignal: StateFlow<SignalResult?> = BubbleStateHolder.lastSignal
     val screenConsentStatus: StateFlow<ScreenConsentStatus> = ScreenCaptureStore.consentStatus
 
@@ -64,6 +68,18 @@ class MainViewModel : ViewModel() {
 
     fun clearGeminiApiKey(context: Context) {
         BubbleStateHolder.clearGeminiApiKey(context)
+    }
+
+    fun setOpenRouterEnabled(context: Context, enabled: Boolean) {
+        BubbleStateHolder.setOpenRouterEnabled(context, enabled)
+    }
+
+    fun saveOpenRouterApiKey(context: Context, rawKey: String): Boolean {
+        return BubbleStateHolder.saveOpenRouterApiKey(context, rawKey)
+    }
+
+    fun clearOpenRouterApiKey(context: Context) {
+        BubbleStateHolder.clearOpenRouterApiKey(context)
     }
 
     fun refreshPermissions(context: Context) {

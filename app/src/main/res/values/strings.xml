@@ -44,4 +44,12 @@
     <string name="gemini_show_key">Show API key</string>
     <string name="gemini_hide_key">Hide API key</string>
     <string name="gemini_local_only_note">Stored privately on this phone only (excluded from cloud backup and device transfer). Sent only to Gemini over HTTPS in request headers and never logged.</string>
+    <string name="openrouter_card_title">OpenRouter Backup (Optional)</string>
+    <string name="openrouter_card_desc">Add your own OpenRouter API key as a second vision provider using free models if Gemini is OFF, missing a key, or fails. Your T-5s signal never waits.</string>
+    <string name="openrouter_toggle_label">Use OpenRouter Fallback</string>
+    <string name="openrouter_toggle_hint">Tried after Gemini fails (or directly if Gemini is OFF)</string>
+    <string name="openrouter_key_input_label">Your OpenRouter API Key</string>
+    <string name="openrouter_key_input_placeholder">Paste sk-or- key (stored locally only)</string>
+    <string name="openrouter_key_replace_placeholder">Paste a new key to replace saved key</string>
+    <string name="openrouter_local_only_note">Stored privately on this phone only (same backup-excluded prefs as Gemini). Sent only to openrouter.ai over HTTPS in Authorization: Bearer header and never logged.</string>
 </resources>

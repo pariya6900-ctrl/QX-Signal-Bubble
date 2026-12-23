@@ -222,8 +222,8 @@ class FloatingBubbleService : Service() {
             while (isActive && !isStoppingService && BubbleStateHolder.isAutoModeEnabled.value) {
                 val now = System.currentTimeMillis()
 
-                // Fire at most one non-blocking Gemini vision pre-fetch per candle (~50% mark)
-                if (BubbleStateHolder.isServiceRunning.value && BubbleStateHolder.isGeminiReady()) {
+                // Fire at most one non-blocking AI vision pre-fetch per candle (~50% mark)
+                if (BubbleStateHolder.isServiceRunning.value && BubbleStateHolder.isAnyAiReady()) {
                     val geminiPeriodStart = BubbleStateHolder.autoScheduler.shouldTriggerGeminiNow(now)
                     if (geminiPeriodStart != null && geminiPrefetchJob?.isActive != true) {
                         val tf = BubbleStateHolder.autoScheduler.currentTimeframe()

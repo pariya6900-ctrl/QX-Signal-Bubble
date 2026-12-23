@@ -15,7 +15,16 @@ data class GeminiOpinion(
 )
 
 sealed interface GeminiCallResult {
-    data class Success(val opinion: GeminiOpinion) : GeminiCallResult
+    data class Success(
+        val opinion: GeminiOpinion,
+        val modelUsed: String = "",
+        val provider: String = PROVIDER_GEMINI,
+    ) : GeminiCallResult {
+        companion object {
+            const val PROVIDER_GEMINI = "GEMINI"
+            const val PROVIDER_OPENROUTER = "OPENROUTER"
+        }
+    }
     data class Failure(val userMessage: String) : GeminiCallResult
 }
 
@@ -287,6 +296,56 @@ object GeminiSignalCombiner {
             existingWarning
         } else {
             "$existingWarning • $GEMINI_PULLBACK_WARNING"
+        }
+    }
+}
+
+/**
+ * Pure Kotlin helper formatting honest, concise status strings for the bubble overlay
+ * and settings cards across Gemini and OpenRouter providers.
+ */
+object AiProviderStatusFormatter {
+    const val OPENROUTER_PREFIX = "OPENROUTER • "
+    const val COMBINED_PREFIX = "AI: "
+
+    fun formatSuccessStatus(result: GeminiCallResult.Success): String {
+        val model = result.modelUsed.trim()
+        return when (result.provider) {
+            GeminiCallResult.Success.PROVIDER_OPENROUTER -> {
+                if (model.isNotEmpty()) "$OPENROUTER_PREFIX$model" else "OPENROUTER"
+            }
+            else -> {
+                model.ifEmpty {
+                    "${result.opinion.direction.name} ${result.opinion.confidencePercent}%"
+                }
+            }
+        }
+    }
+
+    fun formatOpenRouterOnlyFailure(reason: String): String {
+        return "$OPENROUTER_PREFIX${reason.trim().ifEmpty { "Request failed" }}"
+    }
+
+    fun formatCombinedFailure(geminiReason: String, openRouterReason: String): String {
+        val g = compactReason(geminiReason)
+        val o = compactReason(openRouterReason)
+        return "${COMBINED_PREFIX}Gemini $g • OpenRouter $o"
+    }
+
+    internal fun compactReason(raw: String): String {
+        val lower = raw.trim().lowercase()
+        return when {
+            lower.contains("quota") || lower.contains("rate limit") -> "quota"
+            lower.contains("invalid") && lower.contains("key") -> "invalid key"
+            lower.contains("key missing") -> "no key"
+            lower.contains("model available") || lower.contains("model unavailable") || lower.contains("not found") ->
+                "model unavailable"
+            lower.contains("timed out") || lower.contains("timeout") -> "timeout"
+            lower.contains("network") -> "network error"
+            lower.contains("provider") || lower.contains("server busy") -> "provider error"
+            lower.contains("bad response") -> "bad response"
+            lower.isEmpty() -> "failed"
+            else -> lower.take(22)
         }
     }
 }

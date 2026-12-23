@@ -57,6 +57,10 @@ class MainActivity : ComponentActivity() {
             val hasGeminiApiKey by viewModel.hasGeminiApiKey.collectAsStateWithLifecycle()
             val geminiMaskedKey by viewModel.geminiMaskedKey.collectAsStateWithLifecycle()
             val geminiStatusText by viewModel.geminiStatusText.collectAsStateWithLifecycle()
+            val isOpenRouterEnabled by viewModel.isOpenRouterEnabled.collectAsStateWithLifecycle()
+            val hasOpenRouterApiKey by viewModel.hasOpenRouterApiKey.collectAsStateWithLifecycle()
+            val openRouterMaskedKey by viewModel.openRouterMaskedKey.collectAsStateWithLifecycle()
+            val openRouterStatusText by viewModel.openRouterStatusText.collectAsStateWithLifecycle()
             val permissions by viewModel.permissions.collectAsStateWithLifecycle()
             val screenConsentStatus by viewModel.screenConsentStatus.collectAsStateWithLifecycle()
             val lastSignal by viewModel.lastSignal.collectAsStateWithLifecycle()
@@ -144,6 +148,10 @@ class MainActivity : ComponentActivity() {
                     hasGeminiApiKey = hasGeminiApiKey,
                     geminiMaskedKey = geminiMaskedKey,
                     geminiStatusText = geminiStatusText,
+                    isOpenRouterEnabled = isOpenRouterEnabled,
+                    hasOpenRouterApiKey = hasOpenRouterApiKey,
+                    openRouterMaskedKey = openRouterMaskedKey,
+                    openRouterStatusText = openRouterStatusText,
                     permissions = permissions,
                     screenConsentStatus = screenConsentStatus,
                     lastSignal = lastSignal,
@@ -193,6 +201,15 @@ class MainActivity : ComponentActivity() {
                     },
                     onClearGeminiKey = {
                         viewModel.clearGeminiApiKey(context)
+                    },
+                    onToggleOpenRouter = { enabled ->
+                        viewModel.setOpenRouterEnabled(context, enabled)
+                    },
+                    onSaveOpenRouterKey = { rawKey ->
+                        viewModel.saveOpenRouterApiKey(context, rawKey)
+                    },
+                    onClearOpenRouterKey = {
+                        viewModel.clearOpenRouterApiKey(context)
                     },
                 )
             }

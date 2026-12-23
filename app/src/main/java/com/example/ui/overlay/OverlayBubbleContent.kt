@@ -652,24 +652,37 @@ private fun GeminiOverlayStatusBar(
     isGeminiEnabled: Boolean,
     geminiStatusText: String,
 ) {
-    val isWarningStatus = isGeminiEnabled && (
+    val isOpenRouterLine = geminiStatusText.startsWith("OPENROUTER •")
+    val isCombinedFailureLine = geminiStatusText.startsWith("AI:")
+    val isActiveLine = isGeminiEnabled || isOpenRouterLine || isCombinedFailureLine
+
+    val isWarningStatus = isCombinedFailureLine || (isActiveLine && (
         geminiStatusText.contains("missing", ignoreCase = true) ||
             geminiStatusText.contains("invalid", ignoreCase = true) ||
             geminiStatusText.contains("quota", ignoreCase = true) ||
             geminiStatusText.contains("limit", ignoreCase = true) ||
             geminiStatusText.contains("error", ignoreCase = true) ||
             geminiStatusText.contains("timed out", ignoreCase = true) ||
+            geminiStatusText.contains("timeout", ignoreCase = true) ||
             geminiStatusText.contains("unavailable", ignoreCase = true) ||
+            geminiStatusText.contains("no gemini model", ignoreCase = true) ||
+            geminiStatusText.contains("no openrouter model", ignoreCase = true) ||
             geminiStatusText.contains("busy", ignoreCase = true) ||
-            geminiStatusText.contains("bad response", ignoreCase = true)
-        )
+            geminiStatusText.contains("bad response", ignoreCase = true) ||
+            geminiStatusText.contains("failed", ignoreCase = true)
+        ))
     val accent = when {
-        !isGeminiEnabled -> QxTextMuted
+        !isActiveLine -> QxTextMuted
         isWarningStatus -> QxAmber
         else -> QxCyan
     }
-    val prefix = if (isGeminiEnabled) "GEMINI: ON" else "GEMINI: OFF"
-    val detail = if (isGeminiEnabled) geminiStatusText else "Local only"
+
+    val (prefix, detail) = when {
+        isCombinedFailureLine -> "AI:" to geminiStatusText.removePrefix("AI:").trim()
+        isOpenRouterLine -> "OPENROUTER" to "• ${geminiStatusText.removePrefix("OPENROUTER •").trim()}"
+        isGeminiEnabled -> "GEMINI: ON" to "• $geminiStatusText"
+        else -> "GEMINI: OFF" to "• Local only"
+    }
 
     Surface(
         modifier = Modifier
@@ -680,7 +693,7 @@ private fun GeminiOverlayStatusBar(
         color = QxNavyCard,
         border = BorderStroke(
             width = 1.dp,
-            color = if (isGeminiEnabled) accent.copy(alpha = 0.45f) else QxBorderSubtle,
+            color = if (isActiveLine) accent.copy(alpha = 0.45f) else QxBorderSubtle,
         ),
     ) {
         Row(
@@ -705,7 +718,7 @@ private fun GeminiOverlayStatusBar(
                 maxLines = 1,
             )
             Text(
-                text = "• $detail",
+                text = detail,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.Medium,
                 fontSize = 9.sp,
