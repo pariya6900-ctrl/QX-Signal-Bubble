@@ -8,12 +8,14 @@ import com.example.domain.AutoMomentumTracker
 import com.example.domain.GeminiCallResult
 import com.example.domain.GeminiOpinion
 import com.example.domain.GeminiSignalCombiner
+import com.example.domain.IndicatorEngine
 import com.example.domain.LiveCandleSnapshot
 import com.example.domain.PairOcrDetector
 import com.example.domain.PriceOcrDetector
 import com.example.domain.ScreenChartAnalyzer
 import com.example.domain.ScreenChartOutcome
 import com.example.domain.SignalAnalyzer
+import com.example.domain.raceAiProviders
 import com.example.model.BubbleScanState
 import com.example.model.CandleTimeframe
 import com.example.model.SignalResult
@@ -25,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -49,6 +52,7 @@ object BubbleStateHolder {
     private val geminiClient = GeminiVisionClient()
     private val openRouterClient = OpenRouterVisionClient()
     private val autoMomentumTracker = AutoMomentumTracker()
+    private val indicatorEngine = IndicatorEngine()
     val autoScheduler = AutoCandleScheduler()
     private var activeScanJob: Job? = null
     private var voiceAnnouncementListener: ((signal: SignalResult, scheduledMinuteIndex: Long?, periodKey: String?) -> Unit)? = null
@@ -108,6 +112,11 @@ object BubbleStateHolder {
     private val _lastSignal = MutableStateFlow<SignalResult?>(null)
     val lastSignal: StateFlow<SignalResult?> = _lastSignal.asStateFlow()
 
+    private val _indicatorSummary = MutableStateFlow(
+        indicatorEngine.snapshot(CandleTimeframe.DEFAULT).formatSummary(),
+    )
+    val indicatorSummary: StateFlow<String> = _indicatorSummary.asStateFlow()
+
     fun setServiceRunning(running: Boolean) {
         _isServiceRunning.value = running
         if (!running) {
@@ -155,10 +164,21 @@ object BubbleStateHolder {
         val saved = AutoPreferencesStore.loadTimeframe(context)
         _autoTimeframe.value = saved
         autoScheduler.onTimeframeChanged(saved, nowMillis)
+        refreshIndicatorSummary(saved)
         refreshGeminiSettingsState(context)
         if (_isAutoModeEnabled.value) {
             updateAutoCountdown(nowMillis)
         }
+    }
+
+    private fun refreshIndicatorSummary(
+        timeframe: CandleTimeframe = _autoTimeframe.value,
+        includePending: Boolean = false,
+    ) {
+        _indicatorSummary.value = indicatorEngine.snapshot(
+            timeframe = timeframe,
+            includePending = includePending,
+        ).formatSummary()
     }
 
     fun refreshGeminiSettingsState(context: Context) {
@@ -324,6 +344,7 @@ object BubbleStateHolder {
         bitmap: Bitmap,
         timeframe: CandleTimeframe,
         periodKey: String?,
+        deadlineMillis: Long,
     ): Pair<GeminiCallResult?, String> {
         val appContext = context.applicationContext
         val geminiEnabled = _isGeminiEnabled.value
@@ -335,17 +356,48 @@ object BubbleStateHolder {
             return null to "OFF"
         }
 
-        // 1) Try Gemini first if enabled and key is saved
-        var geminiFailureMessage: String? = null
-        if (geminiEnabled) {
-            if (geminiKey == null) {
-                geminiFailureMessage = "Key missing"
+        val hasGemini = geminiEnabled && geminiKey != null
+        val hasOpenRouter = openRouterEnabled && openRouterKey != null
+
+        if (geminiEnabled && geminiKey == null) {
+            _geminiStatusText.value = "Key missing"
+        }
+        if (openRouterEnabled && openRouterKey == null) {
+            _openRouterStatusText.value = "Key missing"
+        }
+
+        if (!hasGemini && !hasOpenRouter) {
+            return if (geminiEnabled) {
+                GeminiCallResult.Failure("Key missing") to "Key missing"
             } else {
-                when (val gResult = geminiClient.analyzeChartBitmap(
-                    bitmap = bitmap,
+                GeminiCallResult.Failure("Key missing") to
+                    AiProviderStatusFormatter.formatOpenRouterOnlyFailure("Key missing")
+            }
+        }
+
+        // Encode cropped 640px / quality 60 JPEG ONCE so racing providers share the payload safely.
+        val jpegBase64 = try {
+            withContext(Dispatchers.IO) {
+                GeminiVisionClient.encodeScaledJpegBase64(bitmap)
+            }
+        } catch (_: Exception) {
+            val status = when {
+                hasGemini && hasOpenRouter ->
+                    AiProviderStatusFormatter.formatCombinedFailure("image error", "image error")
+                hasGemini -> AiProviderStatusFormatter.formatGeminiOnlyFailure("image error")
+                else -> AiProviderStatusFormatter.formatOpenRouterOnlyFailure("image error")
+            }
+            return GeminiCallResult.Failure("Could not prepare chart image") to status
+        }
+
+        val geminiCall: (suspend () -> GeminiCallResult)? = if (geminiKey != null) {
+            {
+                geminiClient.analyzeEncodedJpeg(
+                    jpegBase64 = jpegBase64,
                     apiKey = geminiKey,
                     timeframe = timeframe,
                     periodKey = periodKey,
+                    deadlineMillis = deadlineMillis,
                     onModelCacheChanged = { model ->
                         if (model != null) {
                             GeminiSettingsStore.savePreferredModel(appContext, model)
@@ -353,64 +405,49 @@ object BubbleStateHolder {
                             GeminiSettingsStore.clearPreferredModel(appContext)
                         }
                     },
-                )) {
-                    is GeminiCallResult.Success -> {
-                        val status = AiProviderStatusFormatter.formatSuccessStatus(gResult)
-                        return gResult to status
-                    }
-                    is GeminiCallResult.Failure -> {
-                        geminiFailureMessage = gResult.userMessage
-                    }
-                }
+                )
             }
+        } else {
+            null
         }
 
-        // 2) Fallback to OpenRouter if enabled and key is saved (even if Gemini failed/no key/OFF)
-        if (openRouterEnabled && openRouterKey != null) {
-            when (val oResult = openRouterClient.analyzeChartBitmap(
-                bitmap = bitmap,
-                apiKey = openRouterKey,
-                timeframe = timeframe,
-                periodKey = periodKey,
-                onModelCacheChanged = { model ->
-                    if (model != null) {
-                        GeminiSettingsStore.saveOpenRouterPreferredModel(appContext, model)
-                    } else {
-                        GeminiSettingsStore.clearOpenRouterPreferredModel(appContext)
+        val openRouterCall: (suspend () -> GeminiCallResult)? = if (openRouterKey != null) {
+            {
+                val outcome = openRouterClient.analyzeEncodedJpeg(
+                    jpegBase64 = jpegBase64,
+                    apiKey = openRouterKey,
+                    timeframe = timeframe,
+                    periodKey = periodKey,
+                    deadlineMillis = deadlineMillis,
+                    onModelCacheChanged = { model ->
+                        if (model != null) {
+                            GeminiSettingsStore.saveOpenRouterPreferredModel(appContext, model)
+                        } else {
+                            GeminiSettingsStore.clearOpenRouterPreferredModel(appContext)
+                        }
+                    },
+                )
+                if (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    when (outcome) {
+                        is GeminiCallResult.Success -> {
+                            _openRouterStatusText.value = outcome.modelUsed.ifBlank { "Ready" }
+                        }
+                        is GeminiCallResult.Failure -> {
+                            _openRouterStatusText.value = outcome.userMessage
+                        }
                     }
-                },
-            )) {
-                is GeminiCallResult.Success -> {
-                    _openRouterStatusText.value = oResult.modelUsed.ifBlank { "Ready" }
-                    val status = AiProviderStatusFormatter.formatSuccessStatus(oResult)
-                    return oResult to status
                 }
-                is GeminiCallResult.Failure -> {
-                    _openRouterStatusText.value = oResult.userMessage
-                    val combinedStatus = if (geminiEnabled && geminiFailureMessage != null) {
-                        AiProviderStatusFormatter.formatCombinedFailure(
-                            geminiReason = geminiFailureMessage,
-                            openRouterReason = oResult.userMessage,
-                        )
-                    } else {
-                        AiProviderStatusFormatter.formatOpenRouterOnlyFailure(oResult.userMessage)
-                    }
-                    return oResult to combinedStatus
-                }
+                outcome
             }
+        } else {
+            null
         }
 
-        // OpenRouter is OFF or has no key: preserve exact Gemini-only behavior and status
-        if (geminiEnabled) {
-            val gMsg = geminiFailureMessage ?: "Gemini request failed"
-            if (openRouterEnabled && openRouterKey == null) {
-                _openRouterStatusText.value = "Key missing"
-            }
-            return GeminiCallResult.Failure(gMsg) to gMsg
-        }
-
-        _openRouterStatusText.value = "Key missing"
-        return GeminiCallResult.Failure("Key missing") to AiProviderStatusFormatter.formatOpenRouterOnlyFailure("Key missing")
+        return raceAiProviders(
+            deadlineMillis = deadlineMillis,
+            geminiCall = geminiCall,
+            openRouterCall = openRouterCall,
+        )
     }
 
     suspend fun fetchAndCacheGeminiOpinion(
@@ -420,6 +457,7 @@ object BubbleStateHolder {
         bitmap: Bitmap,
     ) {
         val periodKey = "${timeframe.shortLabel}:$periodStartMillis"
+        val deadlineMillis = autoScheduler.aiDeadlineMillis(periodStartMillis, timeframe)
         try {
             if (!isAnyAiReady()) {
                 if (_isGeminiEnabled.value && !_hasGeminiApiKey.value) {
@@ -436,6 +474,7 @@ object BubbleStateHolder {
                 bitmap = bitmap,
                 timeframe = timeframe,
                 periodKey = periodKey,
+                deadlineMillis = deadlineMillis,
             )
             if (result is GeminiCallResult.Success) {
                 val op = result.opinion
@@ -467,6 +506,7 @@ object BubbleStateHolder {
         clearCachedGeminiOpinion()
         autoMomentumTracker.reset()
         autoScheduler.onTimeframeChanged(timeframe, nowMillis)
+        refreshIndicatorSummary(timeframe)
         if (_isAutoModeEnabled.value) {
             updateAutoCountdown(nowMillis)
         }
@@ -575,6 +615,7 @@ object BubbleStateHolder {
                     val manualTf = _autoTimeframe.value
                     val appContext = geminiContext?.applicationContext
                     val aiDeferred = if (shouldCallAi && aiBitmapCopy != null && appContext != null) {
+                        val manualDeadlineMillis = System.currentTimeMillis() + MANUAL_GEMINI_TIMEOUT_MS
                         _geminiStatusText.value = "Checking..."
                         async(Dispatchers.IO) {
                             try {
@@ -584,8 +625,10 @@ object BubbleStateHolder {
                                         bitmap = aiBitmapCopy,
                                         timeframe = manualTf,
                                         periodKey = null,
+                                        deadlineMillis = manualDeadlineMillis,
                                     )
-                                } ?: (GeminiCallResult.Failure("AI timed out") to "AI timed out")
+                                } ?: (GeminiCallResult.Failure("timeout") to
+                                    AiProviderStatusFormatter.formatCombinedFailure("timeout", "timeout"))
                             } finally {
                                 if (!aiBitmapCopy.isRecycled) {
                                     aiBitmapCopy.recycle()
@@ -611,6 +654,21 @@ object BubbleStateHolder {
                         is ScreenChartOutcome.Success -> {
                             _scanState.value = BubbleScanState.Scanning(stepIndex = 2, isScreenMode = true)
                             delay(800L)
+                            val detectedClose = chartOutcome.signal.lastCandlePrice
+                            if (detectedClose != null) {
+                                indicatorEngine.recordPrice(
+                                    timeframe = manualTf,
+                                    pairLabel = pairLabel,
+                                    price = detectedClose,
+                                    timestampMillis = System.currentTimeMillis(),
+                                )
+                                refreshIndicatorSummary(manualTf)
+                            }
+                            val indicatorSnapshot = indicatorEngine.snapshot(manualTf)
+                            val localWithIndicators = IndicatorEngine.applyToSignal(
+                                signal = chartOutcome.signal,
+                                snapshot = indicatorSnapshot,
+                            )
                             val aiPair = aiDeferred?.await()
                             val geminiOpinion = if (aiPair != null) {
                                 _geminiStatusText.value = aiPair.second
@@ -618,7 +676,7 @@ object BubbleStateHolder {
                             } else {
                                 null
                             }
-                            val finalSignal = GeminiSignalCombiner.combine(chartOutcome.signal, geminiOpinion)
+                            val finalSignal = GeminiSignalCombiner.combine(localWithIndicators, geminiOpinion)
                             _lastSignal.value = finalSignal
                             _scanState.value = BubbleScanState.Result(finalSignal)
                             notifyVoiceIfEnabled(finalSignal)
@@ -655,13 +713,16 @@ object BubbleStateHolder {
         try {
             val captureOutcome = captureScreenFrame()
             if (captureOutcome !is ScreenCaptureOutcome.Captured) return
-            val liveSnapshot = withContext(Dispatchers.Default) {
+            val watchTimestamp = System.currentTimeMillis()
+            val (ocrPairLabel, detectedPrice, liveSnapshot) = withContext(Dispatchers.Default) {
                 try {
                     val ocrResult = PairOcrDetector.detectPairAndAxis(captureOutcome.bitmap)
-                    ScreenChartAnalyzer.extractRightmostCandleSnapshot(
+                    val priceResult = PriceOcrDetector.detect(captureOutcome.bitmap)
+                    val snapshot = ScreenChartAnalyzer.extractRightmostCandleSnapshot(
                         bitmap = captureOutcome.bitmap,
                         pairLabel = ocrResult.pairLabel,
                     )
+                    Triple(ocrResult.pairLabel, priceResult, snapshot)
                 } finally {
                     if (!captureOutcome.bitmap.isRecycled) {
                         captureOutcome.bitmap.recycle()
@@ -669,6 +730,16 @@ object BubbleStateHolder {
                 }
             }
             if (!_isServiceRunning.value || !_isAutoModeEnabled.value) return
+            if (detectedPrice != null) {
+                val tf = _autoTimeframe.value
+                indicatorEngine.recordPrice(
+                    timeframe = tf,
+                    pairLabel = ocrPairLabel,
+                    price = detectedPrice.value,
+                    timestampMillis = watchTimestamp,
+                )
+                refreshIndicatorSummary(tf)
+            }
             if (liveSnapshot != null) {
                 autoMomentumTracker.recordAndAssess(liveSnapshot)
             }
@@ -713,12 +784,28 @@ object BubbleStateHolder {
                             shortReason = AutoMomentumTracker.deriveShortReason(chartOutcome.signal),
                         )
                     }
+                    val detectedClose = chartOutcome.signal.lastCandlePrice
+                    if (detectedClose != null) {
+                        indicatorEngine.commitPeriodClose(
+                            timeframe = timeframe,
+                            pairLabel = pairLabel,
+                            price = detectedClose,
+                            periodStartMillis = periodStartMillis,
+                            timestampMillis = System.currentTimeMillis(),
+                        )
+                        refreshIndicatorSummary(timeframe)
+                    }
+                    val indicatorSnapshot = indicatorEngine.snapshot(timeframe)
+                    val baseWithIndicators = IndicatorEngine.applyToSignal(
+                        signal = baseWithMomentum,
+                        snapshot = indicatorSnapshot,
+                    )
                     val nextCandleOpenMillis = periodStartMillis + timeframe.periodMs
                     val periodKey = "${timeframe.shortLabel}:$periodStartMillis"
-                    // Non-blocking synchronous read of any Gemini opinion pre-fetched for THIS candle
+                    // Non-blocking synchronous read of any AI opinion pre-fetched for THIS candle
                     val cachedOpinion = consumeCachedGeminiOpinion(periodKey)
                     val combinedSignal = GeminiSignalCombiner.combine(
-                        localSignal = baseWithMomentum.copy(
+                        localSignal = baseWithIndicators.copy(
                             enterAtMillis = nextCandleOpenMillis,
                             endsAtMillis = nextCandleOpenMillis + timeframe.periodMs,
                             expiryLabel = timeframe.expiryLabel,
@@ -802,5 +889,5 @@ object BubbleStateHolder {
         }
     }
 
-    private const val MANUAL_GEMINI_TIMEOUT_MS = 10_000L
+    private const val MANUAL_GEMINI_TIMEOUT_MS = 20_000L
 }

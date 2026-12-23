@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.AutoCountdownUiState
+import com.example.domain.AiProviderStatusFormatter
 import com.example.domain.SignalAnalyzer
 import com.example.model.AnalysisSource
 import com.example.model.BubbleScanState
@@ -106,6 +107,7 @@ fun OverlayBubbleRoot(
     autoCountdown: AutoCountdownUiState? = null,
     isGeminiEnabled: Boolean = false,
     geminiStatusText: String = "OFF",
+    indicatorSummary: String = "Indicators: collecting 0/15",
     onBubbleTap: () -> Unit,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
@@ -134,6 +136,7 @@ fun OverlayBubbleRoot(
                 autoCountdown = autoCountdown,
                 isGeminiEnabled = isGeminiEnabled,
                 geminiStatusText = geminiStatusText,
+                indicatorSummary = indicatorSummary,
                 onMinimize = onMinimize,
                 onCloseService = onCloseService,
                 onToggleAutoMode = onToggleAutoMode,
@@ -266,6 +269,7 @@ private fun ExpandedSignalCard(
     autoCountdown: AutoCountdownUiState?,
     isGeminiEnabled: Boolean,
     geminiStatusText: String,
+    indicatorSummary: String,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
     onToggleAutoMode: () -> Unit,
@@ -382,6 +386,10 @@ private fun ExpandedSignalCard(
             GeminiOverlayStatusBar(
                 isGeminiEnabled = isGeminiEnabled,
                 geminiStatusText = geminiStatusText,
+            )
+
+            IndicatorOverlayStatusBar(
+                indicatorSummary = indicatorSummary,
             )
 
             HorizontalDivider(color = QxBorderSubtle, thickness = 1.dp)
@@ -653,24 +661,10 @@ private fun GeminiOverlayStatusBar(
     geminiStatusText: String,
 ) {
     val isOpenRouterLine = geminiStatusText.startsWith("OPENROUTER •")
-    val isCombinedFailureLine = geminiStatusText.startsWith("AI:")
-    val isActiveLine = isGeminiEnabled || isOpenRouterLine || isCombinedFailureLine
+    val isUnifiedAiLine = geminiStatusText.startsWith("AI:")
+    val isActiveLine = isGeminiEnabled || isOpenRouterLine || isUnifiedAiLine
 
-    val isWarningStatus = isCombinedFailureLine || (isActiveLine && (
-        geminiStatusText.contains("missing", ignoreCase = true) ||
-            geminiStatusText.contains("invalid", ignoreCase = true) ||
-            geminiStatusText.contains("quota", ignoreCase = true) ||
-            geminiStatusText.contains("limit", ignoreCase = true) ||
-            geminiStatusText.contains("error", ignoreCase = true) ||
-            geminiStatusText.contains("timed out", ignoreCase = true) ||
-            geminiStatusText.contains("timeout", ignoreCase = true) ||
-            geminiStatusText.contains("unavailable", ignoreCase = true) ||
-            geminiStatusText.contains("no gemini model", ignoreCase = true) ||
-            geminiStatusText.contains("no openrouter model", ignoreCase = true) ||
-            geminiStatusText.contains("busy", ignoreCase = true) ||
-            geminiStatusText.contains("bad response", ignoreCase = true) ||
-            geminiStatusText.contains("failed", ignoreCase = true)
-        ))
+    val isWarningStatus = isActiveLine && AiProviderStatusFormatter.isWarningStatusText(geminiStatusText)
     val accent = when {
         !isActiveLine -> QxTextMuted
         isWarningStatus -> QxAmber
@@ -678,7 +672,7 @@ private fun GeminiOverlayStatusBar(
     }
 
     val (prefix, detail) = when {
-        isCombinedFailureLine -> "AI:" to geminiStatusText.removePrefix("AI:").trim()
+        isUnifiedAiLine -> "AI:" to geminiStatusText.removePrefix("AI:").trim()
         isOpenRouterLine -> "OPENROUTER" to "• ${geminiStatusText.removePrefix("OPENROUTER •").trim()}"
         isGeminiEnabled -> "GEMINI: ON" to "• $geminiStatusText"
         else -> "GEMINI: OFF" to "• Local only"
@@ -723,6 +717,51 @@ private fun GeminiOverlayStatusBar(
                 fontWeight = FontWeight.Medium,
                 fontSize = 9.sp,
                 color = if (isWarningStatus) QxAmber else QxTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun IndicatorOverlayStatusBar(
+    indicatorSummary: String,
+) {
+    val isCollecting = indicatorSummary.startsWith("Indicators: collecting", ignoreCase = true)
+    val accent = if (isCollecting) QxTextMuted else QxGreen
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .testTag("overlay_indicator_status"),
+        shape = RoundedCornerShape(8.dp),
+        color = QxNavyCard,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isCollecting) QxBorderSubtle else QxGreen.copy(alpha = 0.35f),
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 9.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(accent),
+            )
+            Text(
+                text = indicatorSummary,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 9.sp,
+                color = if (isCollecting) QxTextMuted else QxTextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),

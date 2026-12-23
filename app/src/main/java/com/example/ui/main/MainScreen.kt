@@ -1027,21 +1027,8 @@ private fun AiProviderSettingsCard(
     var showKeyText by remember { mutableStateOf(false) }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
 
-    val isWarningStatus = rawStatusText.startsWith("AI:") || (isEnabled && (
-        rawStatusText.contains("missing", ignoreCase = true) ||
-            rawStatusText.contains("invalid", ignoreCase = true) ||
-            rawStatusText.contains("quota", ignoreCase = true) ||
-            rawStatusText.contains("limit", ignoreCase = true) ||
-            rawStatusText.contains("error", ignoreCase = true) ||
-            rawStatusText.contains("timed out", ignoreCase = true) ||
-            rawStatusText.contains("timeout", ignoreCase = true) ||
-            rawStatusText.contains("unavailable", ignoreCase = true) ||
-            rawStatusText.contains("no gemini model", ignoreCase = true) ||
-            rawStatusText.contains("no openrouter model", ignoreCase = true) ||
-            rawStatusText.contains("busy", ignoreCase = true) ||
-            rawStatusText.contains("bad response", ignoreCase = true) ||
-            rawStatusText.contains("failed", ignoreCase = true)
-        ))
+    val isWarningStatus = (isEnabled || rawStatusText.startsWith("AI:")) &&
+        com.example.domain.AiProviderStatusFormatter.isWarningStatusText(rawStatusText)
     val accentColor = when {
         !isEnabled -> QxTextSecondary
         isWarningStatus -> QxAmber

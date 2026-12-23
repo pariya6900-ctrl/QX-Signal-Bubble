@@ -100,9 +100,9 @@ class AutoCandleScheduler(
     }
 
     /**
-     * Returns the current candle's `periodStartMillis` at most ONCE per candle period
-     * when it is time to pre-fetch a Gemini vision opinion (at ~50% through the candle,
-     * leaving at least [GEMINI_PRE_CLOSE_CUTOFF_MS] before the T-5s deadline).
+     * Returns the current candle's `periodStartMillis` at most ONCE per candle period+timeframe
+     * when it is time to pre-fetch an AI vision opinion (1m: T-40s, 2m: T-80s, 5m: T-150s),
+     * leaving at least [AI_MIN_START_BUFFER_BEFORE_DEADLINE_MS] before the T-6s AI deadline.
      * Never delays or blocks [nextAction].
      */
     @Synchronized
@@ -115,7 +115,8 @@ class AutoCandleScheduler(
         if (geminiRequestedPeriodStartByTimeframe[tf] == currentStart) return null
 
         val offsetInPeriod = nowMillis - currentStart
-        val latestSafeOffset = tf.triggerOffsetMs - GEMINI_PRE_CLOSE_CUTOFF_MS
+        val deadlineOffset = tf.periodMs - tf.aiDeadlineBeforeCloseMs
+        val latestSafeOffset = deadlineOffset - AI_MIN_START_BUFFER_BEFORE_DEADLINE_MS
         if (offsetInPeriod < tf.geminiOffsetMs || offsetInPeriod >= latestSafeOffset) {
             return null
         }
@@ -123,6 +124,10 @@ class AutoCandleScheduler(
         geminiRequestedPeriodStartByTimeframe[tf] = currentStart
         return currentStart
     }
+
+    /** Exact wall-clock deadline by which Auto Mode AI must finish for the given candle (T-6s). */
+    fun aiDeadlineMillis(periodStartMillis: Long, timeframe: CandleTimeframe): Long =
+        periodStartMillis + timeframe.periodMs - timeframe.aiDeadlineBeforeCloseMs
 
     @Synchronized
     fun nextAction(nowMillis: Long): AutoTickAction {
@@ -245,7 +250,8 @@ class AutoCandleScheduler(
         const val WATCH_INTERVAL_MS = 5_000L
         const val MAX_FIRE_LATENESS_MS = 3_500L
         const val PRE_FIRE_QUIET_WINDOW_MS = 2_500L
-        const val GEMINI_PRE_CLOSE_CUTOFF_MS = 10_000L
+        const val AI_DEADLINE_BEFORE_CLOSE_MS = 6_000L
+        const val AI_MIN_START_BUFFER_BEFORE_DEADLINE_MS = 3_000L
         const val COUNTDOWN_TICK_MS = 1_000L
         private const val MIN_WAIT_MS = 50L
 

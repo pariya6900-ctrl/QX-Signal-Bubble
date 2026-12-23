@@ -415,6 +415,7 @@ class FloatingBubbleService : Service() {
                 val autoCountdown by BubbleStateHolder.autoCountdown.collectAsStateWithLifecycle()
                 val isGeminiEnabled by BubbleStateHolder.isGeminiEnabled.collectAsStateWithLifecycle()
                 val geminiStatusText by BubbleStateHolder.geminiStatusText.collectAsStateWithLifecycle()
+                val indicatorSummary by BubbleStateHolder.indicatorSummary.collectAsStateWithLifecycle()
 
                 OverlayBubbleRoot(
                     isExpanded = isExpanded,
@@ -426,6 +427,7 @@ class FloatingBubbleService : Service() {
                     autoCountdown = autoCountdown,
                     isGeminiEnabled = isGeminiEnabled,
                     geminiStatusText = geminiStatusText,
+                    indicatorSummary = indicatorSummary,
                     onBubbleTap = { BubbleStateHolder.setExpanded(true) },
                     onMinimize = { BubbleStateHolder.setExpanded(false) },
                     onCloseService = { stopBubbleService() },

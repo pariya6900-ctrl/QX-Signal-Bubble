@@ -2,6 +2,11 @@ package com.example.domain
 
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -19,6 +24,7 @@ sealed interface GeminiCallResult {
         val opinion: GeminiOpinion,
         val modelUsed: String = "",
         val provider: String = PROVIDER_GEMINI,
+        val elapsedMillis: Long = 0L,
     ) : GeminiCallResult {
         companion object {
             const val PROVIDER_GEMINI = "GEMINI"
@@ -307,23 +313,34 @@ object GeminiSignalCombiner {
 object AiProviderStatusFormatter {
     const val OPENROUTER_PREFIX = "OPENROUTER • "
     const val COMBINED_PREFIX = "AI: "
+    const val OPENROUTER_SUCCESS_PREFIX = "AI: OpenRouter "
+
+    fun formatElapsedSeconds(elapsedMillis: Long): Long =
+        ((elapsedMillis.coerceAtLeast(0L) + 500L) / 1_000L).coerceAtLeast(1L)
 
     fun formatSuccessStatus(result: GeminiCallResult.Success): String {
         val model = result.modelUsed.trim()
+        val elapsedSec = formatElapsedSeconds(result.elapsedMillis)
         return when (result.provider) {
             GeminiCallResult.Success.PROVIDER_OPENROUTER -> {
-                if (model.isNotEmpty()) "$OPENROUTER_PREFIX$model" else "OPENROUTER"
+                val label = model.ifEmpty { "OpenRouter" }
+                if (model.isNotEmpty()) {
+                    "$OPENROUTER_SUCCESS_PREFIX$label • ${elapsedSec}s"
+                } else {
+                    "${COMBINED_PREFIX}OpenRouter • ${elapsedSec}s"
+                }
             }
             else -> {
-                model.ifEmpty {
+                val label = model.ifEmpty {
                     "${result.opinion.direction.name} ${result.opinion.confidencePercent}%"
                 }
+                "$COMBINED_PREFIX$label • ${elapsedSec}s"
             }
         }
     }
 
     fun formatOpenRouterOnlyFailure(reason: String): String {
-        return "$OPENROUTER_PREFIX${reason.trim().ifEmpty { "Request failed" }}"
+        return "${COMBINED_PREFIX}OpenRouter ${compactReason(reason)}"
     }
 
     fun formatCombinedFailure(geminiReason: String, openRouterReason: String): String {
@@ -332,20 +349,140 @@ object AiProviderStatusFormatter {
         return "${COMBINED_PREFIX}Gemini $g • OpenRouter $o"
     }
 
+    fun formatGeminiOnlyFailure(reason: String): String {
+        return "${COMBINED_PREFIX}Gemini ${compactReason(reason)}"
+    }
+
+    /**
+     * Returns true ONLY when the AI status string represents a failure/warning.
+     * Success strings like `"AI: gemini-3.5-flash-lite • 4s"` return false so the UI
+     * renders them as healthy cyan rather than amber warning.
+     */
+    fun isWarningStatusText(rawStatusText: String): Boolean {
+        val lower = rawStatusText.trim().lowercase()
+        if (lower.isEmpty() || lower == "off" || lower == "ready" || lower == "checking...") {
+            return false
+        }
+        return lower.contains("missing") ||
+            lower.contains("invalid") ||
+            lower.contains("quota") ||
+            lower.contains("limit") ||
+            lower.contains("error") ||
+            lower.contains("timed out") ||
+            lower.contains("timeout") ||
+            lower.contains("unavailable") ||
+            lower.contains("no gemini model") ||
+            lower.contains("no openrouter model") ||
+            lower.contains("busy") ||
+            lower.contains("bad response") ||
+            lower.contains("failed") ||
+            lower.contains("could not prepare")
+    }
+
     internal fun compactReason(raw: String): String {
         val lower = raw.trim().lowercase()
         return when {
             lower.contains("quota") || lower.contains("rate limit") -> "quota"
             lower.contains("invalid") && lower.contains("key") -> "invalid key"
-            lower.contains("key missing") -> "no key"
+            lower.contains("key missing") || lower.contains("no key") -> "no key"
             lower.contains("model available") || lower.contains("model unavailable") || lower.contains("not found") ->
                 "model unavailable"
             lower.contains("timed out") || lower.contains("timeout") -> "timeout"
             lower.contains("network") -> "network error"
             lower.contains("provider") || lower.contains("server busy") -> "provider error"
             lower.contains("bad response") -> "bad response"
+            lower.contains("could not prepare") -> "image error"
             lower.isEmpty() -> "failed"
             else -> lower.take(22)
         }
     }
+}
+
+/**
+ * Races up to two AI providers (Gemini & OpenRouter) in parallel.
+ * Returns the first valid [GeminiCallResult.Success] immediately and cancels the losing job.
+ * If both fail or miss [deadlineMillis], returns a failure with an honest combined status line.
+ */
+suspend fun raceAiProviders(
+    deadlineMillis: Long,
+    nowMillis: () -> Long = System::currentTimeMillis,
+    geminiCall: (suspend () -> GeminiCallResult)?,
+    openRouterCall: (suspend () -> GeminiCallResult)?,
+): Pair<GeminiCallResult?, String> = coroutineScope {
+    val active = mutableListOf<Pair<String, suspend () -> GeminiCallResult>>()
+    if (geminiCall != null) active.add(GeminiCallResult.Success.PROVIDER_GEMINI to geminiCall)
+    if (openRouterCall != null) active.add(GeminiCallResult.Success.PROVIDER_OPENROUTER to openRouterCall)
+
+    if (active.isEmpty()) return@coroutineScope null to "OFF"
+
+    val remainingMs = (deadlineMillis - nowMillis()).coerceAtLeast(0L)
+    if (remainingMs <= 0L) {
+        val status = when {
+            geminiCall != null && openRouterCall != null ->
+                AiProviderStatusFormatter.formatCombinedFailure("timeout", "timeout")
+            geminiCall != null ->
+                AiProviderStatusFormatter.formatGeminiOnlyFailure("timeout")
+            else ->
+                AiProviderStatusFormatter.formatOpenRouterOnlyFailure("timeout")
+        }
+        return@coroutineScope GeminiCallResult.Failure("timeout") to status
+    }
+
+    val channel = Channel<Pair<String, GeminiCallResult>>(capacity = active.size)
+    val jobs = active.map { (provider, block) ->
+        provider to async {
+            val outcome = try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                GeminiCallResult.Failure("request failed")
+            }
+            channel.trySend(provider to outcome)
+            outcome
+        }
+    }
+
+    val failures = mutableMapOf<String, String>()
+    var winner: GeminiCallResult.Success? = null
+
+    val timedResult = withTimeoutOrNull(remainingMs) {
+        var received = 0
+        while (received < jobs.size) {
+            val (provider, outcome) = channel.receive()
+            received++
+            if (outcome is GeminiCallResult.Success) {
+                winner = outcome
+                break
+            } else if (outcome is GeminiCallResult.Failure) {
+                failures[provider] = outcome.userMessage
+            }
+        }
+        true
+    }
+
+    // Immediately cancel whichever provider job(s) are still running.
+    jobs.forEach { (_, job) ->
+        if (job.isActive) job.cancel()
+    }
+    channel.close()
+
+    winner?.let { win ->
+        return@coroutineScope win to AiProviderStatusFormatter.formatSuccessStatus(win)
+    }
+
+    val gReason = failures[GeminiCallResult.Success.PROVIDER_GEMINI]
+        ?: if (timedResult == null) "timeout" else "failed"
+    val oReason = failures[GeminiCallResult.Success.PROVIDER_OPENROUTER]
+        ?: if (timedResult == null) "timeout" else "failed"
+
+    val status = when {
+        geminiCall != null && openRouterCall != null ->
+            AiProviderStatusFormatter.formatCombinedFailure(gReason, oReason)
+        geminiCall != null ->
+            AiProviderStatusFormatter.formatGeminiOnlyFailure(gReason)
+        else ->
+            AiProviderStatusFormatter.formatOpenRouterOnlyFailure(oReason)
+    }
+    GeminiCallResult.Failure(status) to status
 }

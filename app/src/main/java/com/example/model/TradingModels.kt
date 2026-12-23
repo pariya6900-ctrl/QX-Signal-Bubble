@@ -32,7 +32,14 @@ enum class CandleTimeframe(
 
     val periodMs: Long get() = minutes.toLong() * 60_000L
     val triggerOffsetMs: Long get() = periodMs - 5_000L
-    val geminiOffsetMs: Long get() = periodMs / 2L
+    val aiStartBeforeCloseMs: Long
+        get() = when (this) {
+            M1 -> 40_000L
+            M2 -> 80_000L
+            M5 -> 150_000L
+        }
+    val aiDeadlineBeforeCloseMs: Long get() = 6_000L
+    val geminiOffsetMs: Long get() = (periodMs - aiStartBeforeCloseMs).coerceAtLeast(0L)
 
     companion object {
         val DEFAULT: CandleTimeframe = M1
