@@ -413,7 +413,7 @@ class GeminiVisionClient(
                 Analyze ONLY the visible Quotex ${timeframe.expiryLabel} candlestick chart in this screenshot.
                 STRICT RULES:
                 1. ALWAYS ignore the rightmost live, unclosed (still-forming) candle. Base every check ONLY on closed candles.
-                2. Count visible CLOSED candles carefully (do NOT guess or invent). If fewer than 30 closed candles are visible, set direction="WAIT" and reason="show 30+ candles".
+                2. Count visible CLOSED candles carefully (do NOT guess or invent). If fewer than 20 closed candles are visible, set direction="WAIT" and reason="show 20+ candles".
                 3. If the image/chart is blurry, cropped, unclear, or candles/levels cannot be read reliably, set chart_clear=false and direction="WAIT".
                 4. NEVER invent prices, indicator values, candle counts, S/R levels, or pair names.
                 5. Evaluate checks in this EXACT order with short Bengali reasons:

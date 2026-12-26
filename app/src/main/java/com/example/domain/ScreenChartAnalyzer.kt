@@ -220,13 +220,13 @@ object ScreenChartAnalyzer {
         val closedCount = closedAll.size
         val displaySeq = closedAll.takeLast(12).joinToString(" ") { it.color.shortCode }
 
-        // v1.9 Gate: require at least 30 closed candles visible
+        // Gate: require at least 20 closed candles visible
         if (closedCount < SignalRuleGate.MIN_CLOSED_CANDLES) {
             val countBn = SignalRuleGate.toBengaliDigits(closedCount)
             val checks = SignalRuleGate.defaultUnavailableChecks(
-                trendReasonBn = "৩০টির কম ক্যান্ডেল ($countBn টি)",
-                srReasonBn = "৩০টির কম ক্যান্ডেল ($countBn টি)",
-                patternReasonBn = "৩০টির কম ক্যান্ডেল ($countBn টি)",
+                trendReasonBn = "২০টির কম ক্যান্ডেল ($countBn টি)",
+                srReasonBn = "২০টির কম ক্যান্ডেল ($countBn টি)",
+                patternReasonBn = "২০টির কম ক্যান্ডেল ($countBn টি)",
                 indicatorReasonBn = SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN,
             )
             val gate = SignalRuleGate.evaluate(
@@ -255,7 +255,7 @@ object ScreenChartAnalyzer {
                     failedReasons = listOfNotNull(gate.blockedReasonBn),
                     source = AnalysisSource.SCREEN_ANALYSIS,
                     detectedCandleSequence = displaySeq.ifEmpty { null },
-                    chartZoneSummary = "Closed candles: $closedCount (need 30+)",
+                    chartZoneSummary = "Closed candles: $closedCount (need 20+)",
                     matchedPatternName = "None matched",
                     proximityWarning = null,
                     shortReason = gate.shortReason,
@@ -327,7 +327,7 @@ object ScreenChartAnalyzer {
             }
         }
 
-        // Tolerant per-column threshold so zoomed-out (30+ candle) Quotex charts are detected accurately
+        // Tolerant per-column threshold so zoomed-out (20+ candle) Quotex charts are detected accurately
         val minPixelsPerCol = 2
         val colColors = arrayOfNulls<CandleColor>(cropW)
         for (x in 0 until cropW) {
@@ -369,7 +369,7 @@ object ScreenChartAnalyzer {
                 continue
             }
             if (clusterWidth < 1) continue
-            // Allow 1px thin candle bodies when zoomed out to 30+ candles, requiring vertical height >= 3
+            // Allow 1px thin candle bodies when zoomed out to 20+ candles, requiring vertical height >= 3
             val cluster = extractClusterMetrics(pixels, cropW, cropH, startX, endX, color, minPixels = if (clusterWidth == 1) 3 else 4)
             if (cluster != null) {
                 clusters += cluster

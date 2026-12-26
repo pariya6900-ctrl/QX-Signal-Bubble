@@ -338,7 +338,7 @@ object GeminiJsonParser {
  * while strictly enforcing ALL v1.9 rules in Kotlin regardless of AI output:
  *
  * 1. Unclear chart (local or AI) -> WAIT with Bengali message.
- * 2. Fewer than 30 visible closed candles (local or AI) -> WAIT asking for 30 candles in Bengali.
+ * 2. Fewer than 20 visible closed candles (local or AI) -> WAIT asking for 20 candles in Bengali.
  * 3. Exact 4-check order: TREND, SUPPORT_RESISTANCE, PATTERN_3_CANDLE, INDICATORS.
  * 4. Check (d) INDICATORS uses AI reading ONLY when visibly readable; else 'দেখা যাচ্ছে না'.
  * 5. CALL just below resistance or PUT just above support -> WAIT + Bengali pullback warning.
@@ -358,7 +358,7 @@ object GeminiSignalCombiner {
     ): SignalResult {
         if (geminiOpinion == null) return localSignal
 
-        // If local image is unclear or explicitly has <30 closed candles, NEVER let AI override it.
+        // If local image is unclear or explicitly has <20 closed candles, NEVER let AI override it.
         if (!localSignal.isChartClear) {
             return localSignal.copy(
                 direction = SignalDirection.WAIT,
@@ -374,7 +374,7 @@ object GeminiSignalCombiner {
             return localSignal.copy(
                 direction = SignalDirection.WAIT,
                 confidencePercent = 0,
-                shortReason = "show 30+ candles",
+                shortReason = "show 20+ candles",
             )
         }
 
@@ -397,12 +397,12 @@ object GeminiSignalCombiner {
             )
         }
 
-        // If AI reports <30 closed candles -> force WAIT with Bengali prompt
+        // If AI reports <20 closed candles -> force WAIT with Bengali prompt
         if (geminiOpinion.candleCount != null &&
             geminiOpinion.candleCount < SignalRuleGate.MIN_CLOSED_CANDLES
         ) {
             val countBn = SignalRuleGate.toBengaliDigits(geminiOpinion.candleCount)
-            val msg = "${SignalRuleGate.MSG_NEED_30_CANDLES_BN} (পাওয়া গেছে: ${countBn}টি)"
+            val msg = "${SignalRuleGate.MSG_NEED_20_CANDLES_BN} (পাওয়া গেছে: ${countBn}টি)"
             val checks = if (geminiOpinion.checks.isNotEmpty()) {
                 SignalRuleGate.normalizeOrderedChecks(geminiOpinion.checks)
             } else {
@@ -413,7 +413,7 @@ object GeminiSignalCombiner {
                 confidencePercent = 0,
                 reasons = emptyList(),
                 failedReasons = listOf(msg),
-                shortReason = "show 30+ candles",
+                shortReason = "show 20+ candles",
                 visibleClosedCandleCount = geminiOpinion.candleCount,
                 checkResults = checks,
                 checkReasonsBn = checks.map { it.formatLineBn() },

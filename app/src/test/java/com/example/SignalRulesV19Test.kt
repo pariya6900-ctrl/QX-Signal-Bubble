@@ -32,10 +32,10 @@ import org.junit.Test
 
 class SignalRulesV19Test {
 
-    // --- 1. >=30 visible closed candles + always ignore rightmost live candle ---
+    // --- 1. >=20 visible closed candles + always ignore rightmost live candle ---
 
     @Test
-    fun screenChart_fewerThan30ClosedCandles_returnsWaitWithBengaliPrompt() {
+    fun screenChart_fewerThan20ClosedCandles_returnsWaitWithBengaliPrompt() {
         val w = 360
         val h = 220
         val darkBg = 0xFF0D1424.toInt()
@@ -55,9 +55,38 @@ class SignalRulesV19Test {
         assertEquals(SignalDirection.WAIT, signal.direction)
         assertEquals(0, signal.confidencePercent)
         assertEquals(19, signal.visibleClosedCandleCount)
-        assertTrue(signal.failedReasons.any { it.contains("৩০টি ক্যান্ডেল") })
+        assertTrue(signal.failedReasons.any { it.contains("২০টি ক্যান্ডেল") })
         assertEquals(4, signal.checkReasonsBn.size)
         assertTrue(signal.checkReasonsBn[3].contains(SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN))
+    }
+
+    @Test
+    fun screenChart_exact20ClosedCandles_passesMinimumCandleGate() {
+        val w = 480
+        val h = 240
+        val darkBg = 0xFF0D1424.toInt()
+        val green = 0xFF00E676.toInt()
+        val red = 0xFFFF3D57.toInt()
+        val pixels = IntArray(w * h) { darkBg }
+
+        // Early high anchor (1) + 19 rising green candles = 20 closed candles total
+        drawRect(pixels, w, h, 4, 8, 8, 45, red)
+        for (i in 0 until 19) {
+            val x = 20 + i * 20
+            val cy = 205 - i * 6
+            drawRect(pixels, w, h, x, x + 6, cy - 9, cy + 9, green)
+        }
+        // Rightmost live unclosed candle (always dropped -> exactly 20 closed remain)
+        drawRect(pixels, w, h, 430, 436, 90, 120, red)
+
+        val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "EUR/USD (OTC)")
+        assertTrue(outcome is ScreenChartOutcome.Success)
+        val signal = (outcome as ScreenChartOutcome.Success).signal
+        assertEquals(20, signal.visibleClosedCandleCount)
+        assertEquals(SignalDirection.CALL, signal.direction)
+        assertTrue(signal.confidencePercent in 50..85)
+        assertTrue(signal.failedReasons.none { it.contains("২০টি ক্যান্ডেল") })
+        assertEquals(4, signal.checkReasonsBn.size)
     }
 
     @Test
@@ -121,7 +150,7 @@ class SignalRulesV19Test {
         val signal = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(SignalDirection.CALL, signal.direction)
         assertTrue(signal.confidencePercent in 50..85)
-        assertTrue((signal.visibleClosedCandleCount ?: 0) >= 30)
+        assertTrue((signal.visibleClosedCandleCount ?: 0) >= 20)
         assertEquals(4, signal.checkReasonsBn.size)
         assertTrue(signal.checkReasonsBn[0].startsWith("১)"))
         assertTrue(signal.checkReasonsBn[1].startsWith("২)"))
@@ -275,7 +304,8 @@ class SignalRulesV19Test {
     @Test
     fun aiPrompt_mentionsAllStrictV19Rules() {
         val prompt = GeminiVisionClient.buildPrompt(CandleTimeframe.M1)
-        assertTrue(prompt.contains("30"))
+        assertTrue(prompt.contains("20"))
+        assertFalse(prompt.contains("30"))
         assertTrue(prompt.contains("unclosed"))
         assertTrue(prompt.contains("দেখা যাচ্ছে না"))
         assertTrue(prompt.contains("near_resistance"))
@@ -288,10 +318,10 @@ class SignalRulesV19Test {
 
     @Test
     fun aiParserAndCombiner_downgradeInvalidAiCallToWait() {
-        // Case A: AI claims CALL even though candle_count < 30 -> downgraded to WAIT
+        // Case A: AI claims CALL even though candle_count < 20 -> downgraded to WAIT
         val fewJson = """
             {
-              "direction":"CALL","confidence":80,"chart_clear":true,"candle_count":22,
+              "direction":"CALL","confidence":80,"chart_clear":true,"candle_count":19,
               "near_resistance":false,"near_support":false,"pullback_warning":false,"reason":"up",
               "trend_vote":"CALL","trend_strong_disagree":false,"trend_reason_bn":"আপট্রেন্ড",
               "sr_vote":"CALL","sr_strong_disagree":false,"sr_reason_bn":"মাঝামাঝি",
@@ -303,7 +333,7 @@ class SignalRulesV19Test {
         val localValid = makeScreenSignal(SignalDirection.CALL, 68, closedCount = 35)
         val combinedFew = GeminiSignalCombiner.combine(localValid, fewOp)
         assertEquals(SignalDirection.WAIT, combinedFew.direction)
-        assertTrue(combinedFew.failedReasons.any { it.contains("৩০টি ক্যান্ডেল") })
+        assertTrue(combinedFew.failedReasons.any { it.contains("২০টি ক্যান্ডেল") })
 
         // Case B: AI claims CALL but chart_clear = false -> WAIT
         val unclearOp = GeminiOpinion(
@@ -376,7 +406,7 @@ class SignalRulesV19Test {
                 timeframeLabel = "5m",
                 direction = SignalDirection.WAIT,
                 confidencePercent = null,
-                checkReasonsBn = listOf("কমপক্ষে ৩০টি ক্যান্ডেল দেখান"),
+                checkReasonsBn = listOf("কমপক্ষে ২০টি ক্যান্ডেল দেখান"),
                 outcome = SignalOutcomeMark.UNMARKED,
             ),
         )

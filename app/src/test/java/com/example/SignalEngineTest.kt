@@ -159,10 +159,10 @@ class SignalEngineTest {
         val result = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(AnalysisSource.SCREEN_ANALYSIS, result.source)
         assertEquals("USD/BRL (OTC)", result.detectedPairLabel)
-        // v1.9: fewer than 30 closed candles must WAIT and ask user to zoom out in Bengali
+        // v1.10: fewer than 20 closed candles must WAIT and ask user to zoom out in Bengali
         assertEquals(SignalDirection.WAIT, result.direction)
         assertEquals(0, result.confidencePercent)
-        assertTrue(result.failedReasons.any { it.contains("৩০টি ক্যান্ডেল") })
+        assertTrue(result.failedReasons.any { it.contains("২০টি ক্যান্ডেল") })
     }
 
     @Test
@@ -192,10 +192,10 @@ class SignalEngineTest {
         val result = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(AnalysisSource.SCREEN_ANALYSIS, result.source)
         assertEquals("Unknown", result.detectedPairLabel)
-        // v1.9: fewer than 30 closed candles returns WAIT
+        // v1.10: fewer than 20 closed candles returns WAIT
         assertEquals(SignalDirection.WAIT, result.direction)
         assertEquals(0, result.confidencePercent)
-        assertTrue(result.failedReasons.any { it.contains("৩০টি ক্যান্ডেল") })
+        assertTrue(result.failedReasons.any { it.contains("২০টি ক্যান্ডেল") })
     }
 
     @Test
@@ -637,7 +637,7 @@ class SignalEngineTest {
         )
         assertTrue(closedOutcome is ScreenChartOutcome.Success)
         val closedRes = (closedOutcome as ScreenChartOutcome.Success).signal
-        // v1.9: fewer than 30 closed candles must WAIT and live rightmost candle is always ignored
+        // v1.10: fewer than 20 closed candles must WAIT and live rightmost candle is always ignored
         assertEquals(SignalDirection.WAIT, closedRes.direction)
         assertEquals(0, closedRes.confidencePercent)
     }
@@ -856,7 +856,7 @@ class SignalEngineTest {
         val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "EUR/USD")
         assertTrue(outcome is ScreenChartOutcome.Success)
         val res = (outcome as ScreenChartOutcome.Success).signal
-        // v1.9: fewer than 30 closed candles must WAIT
+        // v1.10: fewer than 20 closed candles must WAIT
         assertEquals(SignalDirection.WAIT, res.direction)
         assertEquals(0, res.confidencePercent)
     }

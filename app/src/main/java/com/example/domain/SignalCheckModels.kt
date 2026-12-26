@@ -22,20 +22,20 @@ data class RuleGateOutcome(
  *
  * Enforces every requirement regardless of AI or pattern output:
  * 1. Unclear/blurry/cropped image -> WAIT with Bengali message.
- * 2. Fewer than 30 visible closed candles -> WAIT asking user to zoom out in Bengali.
+ * 2. Fewer than 20 visible closed candles -> WAIT asking user to zoom out in Bengali.
  * 3. Exact check order: TREND, SUPPORT_RESISTANCE, PATTERN_3_CANDLE, INDICATORS.
  * 4. Strict S/R proximity block: never CALL just below resistance, never PUT just above support.
  * 5. CALL or PUT allowed ONLY when >= 3 checks agree AND no check strongly disagrees.
  * 6. Unavailable indicators are always marked 'দেখা যাচ্ছে না' and never counted.
  */
 object SignalRuleGate {
-    const val MIN_CLOSED_CANDLES = 30
+    const val MIN_CLOSED_CANDLES = 20
     const val MIN_AGREEING_CHECKS = 3
     const val MIN_DIRECTIONAL_CONF = 50
     const val MAX_CONF = 85
 
-    const val MSG_NEED_30_CANDLES_BN =
-        "কমপক্ষে ৩০টি ক্যান্ডেল দেখান (zoom out করুন), তারপর আবার scan করুন"
+    const val MSG_NEED_20_CANDLES_BN =
+        "কমপক্ষে ২০টি ক্যান্ডেল দেখান (zoom out করুন), তারপর আবার scan করুন"
     const val MSG_UNCLEAR_CHART_BN =
         "ছবি/চার্ট পরিষ্কার নয় — আবার scan করুন"
     const val MSG_RESISTANCE_PULLBACK_BN =
@@ -116,17 +116,17 @@ object SignalRuleGate {
             )
         }
 
-        // Gate 2: Require at least 30 closed candles visible
+        // Gate 2: Require at least 20 closed candles visible
         if (visibleClosedCandles == null || visibleClosedCandles < MIN_CLOSED_CANDLES) {
             val countNote = if (visibleClosedCandles != null) {
-                "$MSG_NEED_30_CANDLES_BN (পাওয়া গেছে: ${toBengaliDigits(visibleClosedCandles)}টি)"
+                "$MSG_NEED_20_CANDLES_BN (পাওয়া গেছে: ${toBengaliDigits(visibleClosedCandles)}টি)"
             } else {
-                MSG_NEED_30_CANDLES_BN
+                MSG_NEED_20_CANDLES_BN
             }
             return RuleGateOutcome(
                 direction = SignalDirection.WAIT,
                 confidencePercent = 0,
-                shortReason = "show 30+ candles",
+                shortReason = "show 20+ candles",
                 blockedReasonBn = countNote,
                 proximityWarningBn = existingPullbackWarningBn,
                 orderedChecks = ordered,
