@@ -64,6 +64,8 @@ class MainActivity : ComponentActivity() {
             val permissions by viewModel.permissions.collectAsStateWithLifecycle()
             val screenConsentStatus by viewModel.screenConsentStatus.collectAsStateWithLifecycle()
             val lastSignal by viewModel.lastSignal.collectAsStateWithLifecycle()
+            val historyEntries by viewModel.historyEntries.collectAsStateWithLifecycle()
+            val pairWinRates by viewModel.pairWinRates.collectAsStateWithLifecycle()
 
             var startServiceAfterProjection by remember { mutableStateOf(false) }
 
@@ -155,6 +157,8 @@ class MainActivity : ComponentActivity() {
                     permissions = permissions,
                     screenConsentStatus = screenConsentStatus,
                     lastSignal = lastSignal,
+                    historyEntries = historyEntries,
+                    pairWinRates = pairWinRates,
                     onStartBubbleClick = {
                         if (!Settings.canDrawOverlays(context)) {
                             viewModel.setOverlayPromptMessage(
@@ -210,6 +214,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onClearOpenRouterKey = {
                         viewModel.clearOpenRouterApiKey(context)
+                    },
+                    onMarkHistoryOutcome = { entryId, outcome ->
+                        viewModel.markHistoryOutcome(context, entryId, outcome)
                     },
                 )
             }

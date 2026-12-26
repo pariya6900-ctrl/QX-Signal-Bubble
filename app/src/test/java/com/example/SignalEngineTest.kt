@@ -9,6 +9,7 @@ import com.example.domain.RichChartCandle
 import com.example.domain.ScreenChartAnalyzer
 import com.example.domain.ScreenChartOutcome
 import com.example.domain.SignalAnalyzer
+import com.example.domain.SignalRuleGate
 import com.example.model.AnalysisSource
 import com.example.model.Candle
 import com.example.model.SignalDirection
@@ -158,9 +159,10 @@ class SignalEngineTest {
         val result = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(AnalysisSource.SCREEN_ANALYSIS, result.source)
         assertEquals("USD/BRL (OTC)", result.detectedPairLabel)
-        assertEquals(SignalDirection.CALL, result.direction)
-        assertTrue(result.confidencePercent in 56..82)
-        assertTrue(result.detectedCandleSequence?.contains("G") == true)
+        // v1.9: fewer than 30 closed candles must WAIT and ask user to zoom out in Bengali
+        assertEquals(SignalDirection.WAIT, result.direction)
+        assertEquals(0, result.confidencePercent)
+        assertTrue(result.failedReasons.any { it.contains("৩০টি ক্যান্ডেল") })
     }
 
     @Test
@@ -190,9 +192,10 @@ class SignalEngineTest {
         val result = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(AnalysisSource.SCREEN_ANALYSIS, result.source)
         assertEquals("Unknown", result.detectedPairLabel)
-        assertEquals(SignalDirection.PUT, result.direction)
-        assertTrue(result.confidencePercent in 56..82)
-        assertTrue(result.detectedCandleSequence?.endsWith("R R") == true)
+        // v1.9: fewer than 30 closed candles returns WAIT
+        assertEquals(SignalDirection.WAIT, result.direction)
+        assertEquals(0, result.confidencePercent)
+        assertTrue(result.failedReasons.any { it.contains("৩০টি ক্যান্ডেল") })
     }
 
     @Test
@@ -512,7 +515,9 @@ class SignalEngineTest {
         val match = CandlePatternEngine.matchPatterns(context)
         assertNotNull(match)
         assertEquals("Nafisa Stage 79 Resistance Break", match?.patternName)
-        assertEquals(SignalDirection.CALL, match?.direction)
+        // v1.9: strictly blocks CALL near resistance
+        assertEquals(SignalDirection.WAIT, match?.direction)
+        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN, match?.proximityWarning)
     }
 
     @Test
@@ -566,14 +571,14 @@ class SignalEngineTest {
             isNearResistance = true,
             isNearSupport = false,
         )
-        assertEquals("Near resistance - pullback may come", warningCall)
+        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN, warningCall)
 
         val warningPut = CandlePatternEngine.evaluateProximityWarning(
             direction = SignalDirection.PUT,
             isNearResistance = false,
             isNearSupport = true,
         )
-        assertEquals("Near support - pullback may come", warningPut)
+        assertEquals(SignalRuleGate.MSG_SUPPORT_PULLBACK_BN, warningPut)
 
         val safeCall = CandlePatternEngine.evaluateProximityWarning(
             direction = SignalDirection.CALL,
@@ -630,26 +635,11 @@ class SignalEngineTest {
         val closedOutcome = ScreenChartAnalyzer.analyzeCroppedPixels(
             pixels, w, h, "EUR/JPY", assumeLastCandleForming = false,
         )
-        // Even with assumeLastCandleForming = false, visually tiny rightmost red candle is treated as forming
         assertTrue(closedOutcome is ScreenChartOutcome.Success)
         val closedRes = (closedOutcome as ScreenChartOutcome.Success).signal
-        assertEquals(SignalDirection.CALL, closedRes.direction)
-        assertTrue(closedRes.confidencePercent in 50..85)
-        assertTrue(closedRes.failedReasons.any { it.contains("Forming", ignoreCase = true) })
-
-        // Compare against pure closed green series without the forming candle
-        val purePixels = IntArray(w * h) { darkBg }
-        drawSyntheticCandle(purePixels, w, h, xStart = 12, xEnd = 18, topY = 12, bottomY = 48, color = red)
-        for (i in startXs.indices) {
-            val cy = centerYs[i]
-            drawSyntheticCandle(purePixels, w, h, startXs[i], startXs[i] + 7, cy - 16, cy + 16, green)
-        }
-        val pureRes = (ScreenChartAnalyzer.analyzeCroppedPixels(purePixels, w, h, "EUR/JPY") as ScreenChartOutcome.Success).signal
-        assertEquals(SignalDirection.CALL, pureRes.direction)
-        assertTrue(
-            "Forming candle should lower confidence (${closedRes.confidencePercent} vs ${pureRes.confidencePercent})",
-            closedRes.confidencePercent < pureRes.confidencePercent,
-        )
+        // v1.9: fewer than 30 closed candles must WAIT and live rightmost candle is always ignored
+        assertEquals(SignalDirection.WAIT, closedRes.direction)
+        assertEquals(0, closedRes.confidencePercent)
     }
 
     @Test
@@ -674,8 +664,8 @@ class SignalEngineTest {
         val match = CandlePatternEngine.matchPatterns(context)
         assertNotNull(match)
         assertEquals(SignalDirection.WAIT, match!!.direction)
-        assertEquals("Near resistance - pullback may come", match.proximityWarning)
-        assertTrue(match.confidence <= 49)
+        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN, match.proximityWarning)
+        assertEquals(0, match.confidence)
     }
 
     @Test
@@ -709,8 +699,8 @@ class SignalEngineTest {
         val match = CandlePatternEngine.matchPatterns(context)
         assertNotNull(match)
         assertEquals(SignalDirection.WAIT, match!!.direction)
-        assertEquals("Near support - pullback may come", match.proximityWarning)
-        assertTrue(match.confidence <= 49)
+        assertEquals(SignalRuleGate.MSG_SUPPORT_PULLBACK_BN, match.proximityWarning)
+        assertEquals(0, match.confidence)
     }
 
     @Test
@@ -743,11 +733,10 @@ class SignalEngineTest {
         )
         val match = CandlePatternEngine.matchPatterns(context)
         if (match != null) {
-            assertEquals(SignalDirection.PUT, match.direction)
-            assertEquals("Near support - pullback may come", match.proximityWarning)
-            assertTrue(match.confidence <= 85)
+            // v1.9 strictly forbids PUT just above support
+            assertEquals(SignalDirection.WAIT, match.direction)
+            assertEquals(SignalRuleGate.MSG_SUPPORT_PULLBACK_BN, match.proximityWarning)
         } else {
-            // Verify helper directly when no named pattern matches
             assertTrue(
                 CandlePatternEngine.isStrongBearishBreakdown(
                     closedCandle = candles.last(),
@@ -786,9 +775,10 @@ class SignalEngineTest {
         )
         val match = CandlePatternEngine.matchPatterns(context)
         assertNotNull(match)
-        assertEquals(SignalDirection.CALL, match!!.direction)
-        assertEquals("Near resistance - pullback may come", match.proximityWarning)
-        assertTrue(match.confidence <= 85)
+        // v1.9 strictly forbids CALL just below resistance
+        assertEquals(SignalDirection.WAIT, match!!.direction)
+        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN, match.proximityWarning)
+        assertEquals(0, match.confidence)
     }
 
     @Test
@@ -866,8 +856,9 @@ class SignalEngineTest {
         val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "EUR/USD")
         assertTrue(outcome is ScreenChartOutcome.Success)
         val res = (outcome as ScreenChartOutcome.Success).signal
-        assertTrue("Expected CALL/PUT in non-choppy sideways, got ${res.direction}", res.direction != SignalDirection.WAIT)
-        assertTrue(res.confidencePercent in 50..72)
+        // v1.9: fewer than 30 closed candles must WAIT
+        assertEquals(SignalDirection.WAIT, res.direction)
+        assertEquals(0, res.confidencePercent)
     }
 
     @Test

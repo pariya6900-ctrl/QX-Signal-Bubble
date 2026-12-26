@@ -6,8 +6,12 @@ import com.example.domain.GeminiCallResult
 import com.example.domain.GeminiJsonParser
 import com.example.domain.GeminiOpinion
 import com.example.domain.GeminiSignalCombiner
+import com.example.domain.SignalRuleGate
 import com.example.model.AnalysisSource
 import com.example.model.CandleTimeframe
+import com.example.model.CheckId
+import com.example.model.CheckVote
+import com.example.model.SignalCheckResult
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
 import kotlinx.coroutines.runBlocking
@@ -25,23 +29,40 @@ class GeminiSignalTest {
         confidence: Int = 62,
         shortReason: String = "buy momentum strong",
         proximityWarning: String? = null,
-    ) = SignalResult(
-        detectedPairLabel = "EUR/USD (OTC)",
-        direction = direction,
-        confidencePercent = confidence,
-        signalTimeMillis = 1_000_000L,
-        enterAtMillis = 1_005_000L,
-        endsAtMillis = 1_065_000L,
-        expiryLabel = "1 minute",
-        isLiveData = true,
-        lastCandleTimeSec = 1_000L,
-        lastCandlePrice = 1.0842,
-        reasons = listOf("Closed candle bullish"),
-        failedReasons = emptyList(),
-        source = AnalysisSource.SCREEN_ANALYSIS,
-        proximityWarning = proximityWarning,
-        shortReason = shortReason,
-    )
+    ): SignalResult {
+        val vote = when (direction) {
+            SignalDirection.CALL -> CheckVote.CALL
+            SignalDirection.PUT -> CheckVote.PUT
+            SignalDirection.WAIT -> CheckVote.NEUTRAL
+        }
+        val checks = listOf(
+            SignalCheckResult(CheckId.TREND, vote, false, "ট্রেন্ড"),
+            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, vote, false, "মাঝামাঝি"),
+            SignalCheckResult(CheckId.PATTERN_3_CANDLE, vote, false, "প্যাটার্ন"),
+            SignalCheckResult(CheckId.INDICATORS, CheckVote.UNAVAILABLE, false, "দেখা যাচ্ছে না"),
+        )
+        return SignalResult(
+            detectedPairLabel = "EUR/USD (OTC)",
+            direction = direction,
+            confidencePercent = confidence,
+            signalTimeMillis = 1_000_000L,
+            enterAtMillis = 1_005_000L,
+            endsAtMillis = 1_065_000L,
+            expiryLabel = "1 minute",
+            isLiveData = false,
+            lastCandleTimeSec = 1_000L,
+            lastCandlePrice = 1.0842,
+            reasons = listOf("Closed candle bullish"),
+            failedReasons = emptyList(),
+            source = AnalysisSource.SCREEN_ANALYSIS,
+            proximityWarning = proximityWarning,
+            shortReason = shortReason,
+            checkResults = checks,
+            checkReasonsBn = checks.map { it.formatLineBn() },
+            visibleClosedCandleCount = 34,
+            isChartClear = true,
+        )
+    }
 
     // --- JSON Parser tests ---
 
@@ -126,7 +147,7 @@ class GeminiSignalTest {
         assertEquals(SignalDirection.CALL, combined.direction)
         assertEquals(74, combined.confidencePercent)
         assertEquals("clean breakout candle", combined.shortReason)
-        assertTrue(combined.reasons.first().contains("Gemini agrees"))
+        assertTrue(combined.reasons.first().contains("AI agrees"))
 
         val highLocal = sampleSignal(direction = SignalDirection.PUT, confidence = 82)
         val highGemini = GeminiOpinion(SignalDirection.PUT, 85, "strong sell push", false)
@@ -148,17 +169,26 @@ class GeminiSignalTest {
         assertEquals(55, combined.confidencePercent)
         assertEquals("buy momentum strong", combined.shortReason)
         assertEquals(GeminiSignalCombiner.GEMINI_PULLBACK_WARNING, combined.proximityWarning)
-        assertTrue(combined.failedReasons.first().contains("Gemini sees PUT 75%"))
+        assertTrue(combined.failedReasons.first().contains("AI sees PUT 75%"))
     }
 
     @Test
-    fun combine_disagreeLargeGap_overridesToGeminiDirection() {
+    fun combine_disagreeLargeGap_overridesWhenStructuredChecksAgree() {
         val local = sampleSignal(direction = SignalDirection.CALL, confidence = 55)
+        val putChecks = listOf(
+            SignalCheckResult(CheckId.TREND, CheckVote.PUT, false, "ডাউনট্রেন্ড"),
+            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.PUT, false, "মাঝামাঝি"),
+            SignalCheckResult(CheckId.PATTERN_3_CANDLE, CheckVote.PUT, false, "shooting star"),
+            SignalCheckResult(CheckId.INDICATORS, CheckVote.UNAVAILABLE, false, SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN),
+        )
         val gemini = GeminiOpinion(
             direction = SignalDirection.PUT,
             confidencePercent = 80,
             reason = "sharp rejection at resistance",
             pullbackWarning = true,
+            candleCount = 34,
+            hasStructuredChecks = true,
+            checks = putChecks,
         )
 
         val combined = GeminiSignalCombiner.combine(local, gemini)
@@ -174,7 +204,9 @@ class GeminiSignalTest {
         assertEquals(local, GeminiSignalCombiner.combine(local, null))
 
         val waitNoWarn = GeminiOpinion(SignalDirection.WAIT, 40, "choppy range", false)
-        assertEquals(local, GeminiSignalCombiner.combine(local, waitNoWarn))
+        val combinedNoWarn = GeminiSignalCombiner.combine(local, waitNoWarn)
+        assertEquals(SignalDirection.CALL, combinedNoWarn.direction)
+        assertEquals(61, combinedNoWarn.confidencePercent)
 
         val waitWithWarn = GeminiOpinion(SignalDirection.WAIT, 40, "choppy near top", true)
         val combined = GeminiSignalCombiner.combine(local, waitWithWarn)
@@ -277,7 +309,7 @@ class GeminiSignalTest {
         assertEquals(7_000L, GeminiVisionClient.PER_ATTEMPT_TIMEOUT_MS)
         assertEquals(3, GeminiVisionClient.MAX_MODEL_ATTEMPTS)
         assertEquals(1_500L, GeminiVisionClient.MIN_FALLBACK_REMAINING_MS)
-        assertEquals(120, GeminiVisionClient.MAX_OUTPUT_TOKENS)
+        assertEquals(420, GeminiVisionClient.MAX_OUTPUT_TOKENS)
         assertEquals(0.1, GeminiVisionClient.TEMPERATURE, 1e-6)
     }
 

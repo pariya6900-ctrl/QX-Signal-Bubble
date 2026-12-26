@@ -80,7 +80,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.PairWinRateStat
 import com.example.data.ScreenConsentStatus
+import com.example.data.SignalHistoryEntry
+import com.example.data.SignalOutcomeMark
 import com.example.model.AnalysisSource
 import com.example.model.CandleTimeframe
 import com.example.model.SignalDirection
@@ -120,6 +123,8 @@ fun MainScreen(
     permissions: PermissionUiState,
     screenConsentStatus: ScreenConsentStatus,
     lastSignal: SignalResult?,
+    historyEntries: List<SignalHistoryEntry> = emptyList(),
+    pairWinRates: List<PairWinRateStat> = emptyList(),
     onStartBubbleClick: () -> Unit,
     onStopBubbleClick: () -> Unit,
     onGrantOverlayPermissionClick: () -> Unit,
@@ -134,6 +139,7 @@ fun MainScreen(
     onToggleOpenRouter: (Boolean) -> Unit = {},
     onSaveOpenRouterKey: (String) -> Boolean = { false },
     onClearOpenRouterKey: () -> Unit = {},
+    onMarkHistoryOutcome: (String, SignalOutcomeMark) -> Unit = { _, _ -> },
 ) {
     Scaffold(
         containerColor = QxNavyDeep,
@@ -223,6 +229,12 @@ fun MainScreen(
                 if (lastSignal != null) {
                     LastSignalSummaryCard(signal = lastSignal)
                 }
+
+                SignalHistoryCard(
+                    entries = historyEntries,
+                    pairWinRates = pairWinRates,
+                    onMarkOutcome = onMarkHistoryOutcome,
+                )
 
                 DisclaimerCard()
 
@@ -1393,7 +1405,7 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                     )
                 }
                 Text(
-                    text = if (signal.source != AnalysisSource.UNAVAILABLE) {
+                    text = if (signal.source != AnalysisSource.UNAVAILABLE && signal.confidencePercent > 0) {
                         "${signal.confidencePercent}%"
                     } else {
                         "--%"
@@ -1443,6 +1455,31 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                 )
             }
 
+            if (signal.checkReasonsBn.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    signal.checkReasonsBn.forEach { lineBn ->
+                        val isUnavailable = lineBn.contains("দেখা যাচ্ছে না")
+                        Text(
+                            text = lineBn,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = if (isUnavailable) QxTextMuted else QxTextPrimary,
+                        )
+                    }
+                }
+            }
+
+            if (signal.direction == SignalDirection.WAIT && signal.failedReasons.isNotEmpty()) {
+                signal.failedReasons.forEach { reason ->
+                    Text(
+                        text = reason,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = QxAmber,
+                    )
+                }
+            }
+
             Text(
                 text = "Enter at ${formatHms(signal.enterAtMillis)}  •  Ends at ${formatHms(signal.endsAtMillis)}",
                 fontFamily = JetBrainsMonoFontFamily,
@@ -1452,6 +1489,273 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
         }
     }
 }
+
+@Composable
+private fun SignalHistoryCard(
+    entries: List<SignalHistoryEntry>,
+    pairWinRates: List<PairWinRateStat>,
+    onMarkOutcome: (String, SignalOutcomeMark) -> Unit,
+) {
+    var showAll by remember { mutableStateOf(false) }
+    val visibleEntries = if (showAll || entries.size <= 10) entries else entries.take(10)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("signal_history_card"),
+        shape = RoundedCornerShape(18.dp),
+        color = QxNavySurface,
+        border = BorderStroke(1.dp, QxBorderSubtle),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "SIGNAL HISTORY",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = QxTextSecondary,
+                )
+                Text(
+                    text = "${entries.size} saved",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    color = QxTextMuted,
+                )
+            }
+
+            if (pairWinRates.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(QxNavyCard)
+                        .padding(10.dp)
+                        .testTag("pair_win_rates_section"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = "WIN RATE BY PAIR",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        color = QxCyan,
+                    )
+                    pairWinRates.forEach { stat ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stat.pairLabel,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                color = QxTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${stat.wins}W / ${stat.losses}L  •  ${stat.winPercent}%",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                color = if (stat.winPercent >= 50) QxGreen else QxRed,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (entries.isEmpty()) {
+                Text(
+                    text = "No signals saved yet. Scan a chart or run Auto Mode to log signals locally.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = QxTextMuted,
+                )
+            } else {
+                visibleEntries.forEachIndexed { idx, entry ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = QxBorderSubtle.copy(alpha = 0.6f))
+                    }
+                    SignalHistoryRow(
+                        entry = entry,
+                        onMarkOutcome = onMarkOutcome,
+                    )
+                }
+
+                if (entries.size > 10) {
+                    OutlinedButton(
+                        onClick = { showAll = !showAll },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("history_toggle_expand_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, QxBorderSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = QxCyan),
+                    ) {
+                        Text(
+                            text = if (showAll) "Show less" else "Show all (${entries.size})",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignalHistoryRow(
+    entry: SignalHistoryEntry,
+    onMarkOutcome: (String, SignalOutcomeMark) -> Unit,
+) {
+    val dirColor = when (entry.direction) {
+        SignalDirection.CALL -> QxGreen
+        SignalDirection.PUT -> QxRed
+        SignalDirection.WAIT -> QxAmber
+    }
+    var showReasons by remember(entry.id) { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .testTag("history_entry_${entry.id}"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = entry.checkReasonsBn.isNotEmpty()) {
+                    showReasons = !showReasons
+                },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${entry.pairLabel}  •  ${entry.timeframeLabel}",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = QxTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = formatDateTime(entry.timestampMillis),
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 9.sp,
+                    color = QxTextMuted,
+                )
+            }
+            Text(
+                text = if (entry.confidencePercent != null && entry.confidencePercent > 0) {
+                    "${entry.direction.name} ${entry.confidencePercent}%"
+                } else {
+                    entry.direction.name
+                },
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                color = dirColor,
+            )
+        }
+
+        if (showReasons && entry.checkReasonsBn.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(QxNavyCard)
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                entry.checkReasonsBn.forEach { line ->
+                    Text(
+                        text = line,
+                        fontSize = 10.sp,
+                        lineHeight = 13.sp,
+                        color = if (line.contains("দেখা যাচ্ছে না")) QxTextMuted else QxTextSecondary,
+                    )
+                }
+            }
+        }
+
+        if (entry.direction != SignalDirection.WAIT) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val isWin = entry.outcome == SignalOutcomeMark.WIN
+                val isLoss = entry.outcome == SignalOutcomeMark.LOSS
+                OutlinedButton(
+                    onClick = {
+                        val next = if (isWin) SignalOutcomeMark.UNMARKED else SignalOutcomeMark.WIN
+                        onMarkOutcome(entry.id, next)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("history_win_${entry.id}"),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (isWin) QxGreen else QxBorderSubtle),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isWin) QxGreen.copy(alpha = 0.16f) else Color.Transparent,
+                        contentColor = if (isWin) QxGreen else QxTextSecondary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(
+                        text = if (isWin) "WIN ✓" else "WIN",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val next = if (isLoss) SignalOutcomeMark.UNMARKED else SignalOutcomeMark.LOSS
+                        onMarkOutcome(entry.id, next)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("history_loss_${entry.id}"),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (isLoss) QxRed else QxBorderSubtle),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isLoss) QxRed.copy(alpha = 0.16f) else Color.Transparent,
+                        contentColor = if (isLoss) QxRed else QxTextSecondary,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(
+                        text = if (isLoss) "LOSS ✓" else "LOSS",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatDateTime(millis: Long): String =
+    SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(millis))
 
 @Composable
 private fun DisclaimerCard() {

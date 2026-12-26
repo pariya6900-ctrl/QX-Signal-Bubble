@@ -2,6 +2,9 @@ package com.example.domain
 
 import android.graphics.Bitmap
 import com.example.model.AnalysisSource
+import com.example.model.CheckId
+import com.example.model.CheckVote
+import com.example.model.SignalCheckResult
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
 import kotlin.math.max
@@ -19,6 +22,7 @@ object ScreenChartAnalyzer {
     private const val MIN_TOTAL_CANDLE_PIXELS = 36
     private const val MAX_SCREEN_CONFIDENCE = 85
     private const val MIN_SCREEN_CONFIDENCE = 50
+    private const val CLOSED_ANALYSIS_WINDOW = 45
 
     enum class CandleColor(val shortCode: String) {
         GREEN("G"),
@@ -62,7 +66,12 @@ object ScreenChartAnalyzer {
         val w = bitmap.width
         val h = bitmap.height
         if (w < 80 || h < 80) {
-            return ScreenChartOutcome.Failure("captured frame too small (${w}x$h)")
+            return ScreenChartOutcome.Success(
+                unclearChartSignal(
+                    detectedPairLabel = detectedPairLabel,
+                    nowMillis = nowMillis,
+                ),
+            )
         }
 
         // Generous chart crop: middle 68% of height (14%..82%) and 1%..95% width
@@ -74,13 +83,16 @@ object ScreenChartAnalyzer {
         val cropW = rightX - leftX
         val cropH = bottomY - topY
         if (cropW < 40 || cropH < 40) {
-            return ScreenChartOutcome.Failure("chart crop invalid")
+            return ScreenChartOutcome.Success(
+                unclearChartSignal(
+                    detectedPairLabel = detectedPairLabel,
+                    nowMillis = nowMillis,
+                ),
+            )
         }
 
         val pixels = IntArray(cropW * cropH)
         bitmap.getPixels(pixels, 0, cropW, leftX, topY, cropW, cropH)
-        val secondInMinute = ((nowMillis / 1000L) % 60L).toInt()
-        val assumeForming = secondInMinute < 54
         return analyzeCroppedPixels(
             pixels = pixels,
             cropW = cropW,
@@ -88,13 +100,12 @@ object ScreenChartAnalyzer {
             detectedPairLabel = detectedPairLabel,
             hasRoundNumberLevel = hasRoundNumberLevel,
             nowMillis = nowMillis,
-            assumeLastCandleForming = assumeForming,
         )
     }
 
     /**
-     * Read-only extraction of the rightmost live candle on screen for Auto Mode
-     * momentum tracking across consecutive frames.
+     * Read-only extraction of the rightmost live candle on screen (kept for display/telemetry only;
+     * v1.9 ALWAYS ignores the live unclosed candle when producing signals).
      */
     fun extractRightmostCandleSnapshot(
         bitmap: Bitmap,
@@ -116,65 +127,8 @@ object ScreenChartAnalyzer {
         val pixels = IntArray(cropW * cropH)
         bitmap.getPixels(pixels, 0, cropW, leftX, topY, cropW, cropH)
 
-        val greenCounts = IntArray(cropW)
-        val redCounts = IntArray(cropW)
-        for (y in 0 until cropH) {
-            val rowOffset = y * cropW
-            for (x in 0 until cropW) {
-                when (classifyCandlePixel(pixels[rowOffset + x])) {
-                    CandleColor.GREEN -> greenCounts[x]++
-                    CandleColor.RED -> redCounts[x]++
-                    null -> Unit
-                }
-            }
-        }
-
-        val minPixelsPerCol = 2
-        val colColors = arrayOfNulls<CandleColor>(cropW)
-        for (x in 0 until cropW) {
-            val g = greenCounts[x]
-            val r = redCounts[x]
-            colColors[x] = when {
-                g >= minPixelsPerCol && g > r * 1.2 -> CandleColor.GREEN
-                r >= minPixelsPerCol && r > g * 1.2 -> CandleColor.RED
-                else -> null
-            }
-        }
-
-        val maxCandleWidth = max(16, (cropW * 0.11f).toInt())
-        var lastCluster: DetectedCandle? = null
-        var x = 0
-        while (x < cropW) {
-            val color = colColors[x]
-            if (color == null) {
-                x++
-                continue
-            }
-            val startX = x
-            var endX = x
-            var scan = x + 1
-            while (scan < cropW) {
-                if (colColors[scan] == color) {
-                    endX = scan
-                    scan++
-                } else if (scan + 1 < cropW && colColors[scan] == null && colColors[scan + 1] == color) {
-                    endX = scan + 1
-                    scan += 2
-                } else {
-                    break
-                }
-            }
-            x = scan
-
-            val clusterWidth = endX - startX + 1
-            if (clusterWidth < 2 || clusterWidth > maxCandleWidth) continue
-            val cluster = extractClusterMetrics(pixels, cropW, cropH, startX, endX, color)
-            if (cluster != null) {
-                lastCluster = cluster
-            }
-        }
-
-        val candle = lastCluster ?: return null
+        val clusters = extractCandleClusters(pixels, cropW, cropH).first
+        val candle = clusters.lastOrNull() ?: return null
         return LiveCandleSnapshot(
             pairLabel = pairLabel,
             color = candle.color,
@@ -196,17 +150,21 @@ object ScreenChartAnalyzer {
         detectedPairLabel: String,
         hasRoundNumberLevel: Boolean = false,
         nowMillis: Long = System.currentTimeMillis(),
-        assumeLastCandleForming: Boolean = false,
+        @Suppress("UNUSED_PARAMETER") assumeLastCandleForming: Boolean = true,
     ): ScreenChartOutcome {
         if (pixels.size < cropW * cropH || cropW < 20 || cropH < 20) {
-            return ScreenChartOutcome.Failure("invalid pixel buffer")
+            return ScreenChartOutcome.Success(
+                unclearChartSignal(
+                    detectedPairLabel = detectedPairLabel,
+                    nowMillis = nowMillis,
+                ),
+            )
         }
 
         val greenCounts = IntArray(cropW)
         val redCounts = IntArray(cropW)
         var totalCandlePixels = 0
 
-        // Pass 1: count green/teal and red candle pixels per x column
         for (y in 0 until cropH) {
             val rowOffset = y * cropW
             for (x in 0 until cropW) {
@@ -228,22 +186,163 @@ object ScreenChartAnalyzer {
             return ScreenChartOutcome.NoChart("No chart candle pixels detected ($totalCandlePixels candle px found)")
         }
 
-        // Tolerant per-column threshold so zoomed-out Quotex candles are kept
+        val (clusters, oversizedBlobCount) = extractCandleClusters(pixels, cropW, cropH, greenCounts, redCounts)
+
+        if (clusters.size < MIN_CLUSTERS) {
+            // Excessive oversized blobs with few readable candles means blurry/unclear chart region
+            if (oversizedBlobCount >= 2 && totalCandlePixels >= MIN_TOTAL_CANDLE_PIXELS * 3) {
+                return ScreenChartOutcome.Success(
+                    unclearChartSignal(
+                        detectedPairLabel = detectedPairLabel,
+                        nowMillis = nowMillis,
+                    ),
+                )
+            }
+            return ScreenChartOutcome.NoChart(
+                "Too few candle columns (${clusters.size} candles detected, need $MIN_CLUSTERS+)",
+            )
+        }
+
+        // Check basic clarity: very low average pixels per candle indicates noisy/blurry image
+        val avgPxPerCluster = totalCandlePixels.toDouble() / clusters.size.toDouble()
+        val isOverlyMergedNoise = oversizedBlobCount > clusters.size / 2 && clusters.size < 12
+        if (avgPxPerCluster < 5.0 || isOverlyMergedNoise) {
+            return ScreenChartOutcome.Success(
+                unclearChartSignal(
+                    detectedPairLabel = detectedPairLabel,
+                    nowMillis = nowMillis,
+                ),
+            )
+        }
+
+        // v1.9 CRITICAL: ALWAYS ignore the rightmost live, unclosed (still-forming) candle!
+        val closedAll = if (clusters.isNotEmpty()) clusters.dropLast(1) else emptyList()
+        val closedCount = closedAll.size
+        val displaySeq = closedAll.takeLast(12).joinToString(" ") { it.color.shortCode }
+
+        // v1.9 Gate: require at least 30 closed candles visible
+        if (closedCount < SignalRuleGate.MIN_CLOSED_CANDLES) {
+            val countBn = SignalRuleGate.toBengaliDigits(closedCount)
+            val checks = SignalRuleGate.defaultUnavailableChecks(
+                trendReasonBn = "৩০টির কম ক্যান্ডেল ($countBn টি)",
+                srReasonBn = "৩০টির কম ক্যান্ডেল ($countBn টি)",
+                patternReasonBn = "৩০টির কম ক্যান্ডেল ($countBn টি)",
+                indicatorReasonBn = SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN,
+            )
+            val gate = SignalRuleGate.evaluate(
+                visibleClosedCandles = closedCount,
+                isChartClear = true,
+                nearResistance = false,
+                nearSupport = false,
+                checks = checks,
+                proposedDirection = SignalDirection.WAIT,
+                proposedConfidence = 0,
+            )
+            val enterAt = SignalAnalyzer.nextMinuteOpenMillis(nowMillis)
+            val endsAt = enterAt + 60_000L
+            return ScreenChartOutcome.Success(
+                SignalResult(
+                    detectedPairLabel = detectedPairLabel,
+                    direction = SignalDirection.WAIT,
+                    confidencePercent = 0,
+                    signalTimeMillis = nowMillis,
+                    enterAtMillis = enterAt,
+                    endsAtMillis = endsAt,
+                    isLiveData = false,
+                    lastCandleTimeSec = null,
+                    lastCandlePrice = null,
+                    reasons = emptyList(),
+                    failedReasons = listOfNotNull(gate.blockedReasonBn),
+                    source = AnalysisSource.SCREEN_ANALYSIS,
+                    detectedCandleSequence = displaySeq.ifEmpty { null },
+                    chartZoneSummary = "Closed candles: $closedCount (need 30+)",
+                    matchedPatternName = "None matched",
+                    proximityWarning = null,
+                    shortReason = gate.shortReason,
+                    checkReasonsBn = gate.checkReasonsBn,
+                    checkResults = gate.orderedChecks,
+                    visibleClosedCandleCount = closedCount,
+                    isChartClear = true,
+                ),
+            )
+        }
+
+        // Analyze strictly closed candles (up to last 45 closed candles)
+        val closedWindow = closedAll.takeLast(CLOSED_ANALYSIS_WINDOW)
+        val trend = computeTrend(closedWindow)
+        val (zone, posFromTop) = computeZone(closedWindow, closedWindow.last())
+        val nearResistance = posFromTop <= 0.22
+        val nearSupport = posFromTop >= 0.78
+
+        val isOtc = detectedPairLabel.contains("OTC", ignoreCase = true)
+        val richClosed = CandlePatternEngine.buildRichCandles(closedWindow)
+        val patternContext = CandlePatternEngine.buildContext(
+            candles = richClosed,
+            trend = trend,
+            zone = zone,
+            posFromTop = posFromTop,
+            isOtc = isOtc,
+            hasRoundNumberLevel = hasRoundNumberLevel,
+            isLastCandleForming = false,
+            formingCandle = null,
+        )
+        val patternMatch = CandlePatternEngine.matchPatterns(patternContext)
+
+        val signal = buildStrictClosedSignal(
+            detectedPairLabel = detectedPairLabel,
+            closedWindow = closedWindow,
+            richClosed = richClosed,
+            totalClosedCount = closedCount,
+            sequence = displaySeq,
+            trend = trend,
+            zone = zone,
+            posFromTop = posFromTop,
+            nearResistance = nearResistance,
+            nearSupport = nearSupport,
+            patternMatch = patternMatch,
+            nowMillis = nowMillis,
+        )
+        return ScreenChartOutcome.Success(signal)
+    }
+
+    private fun extractCandleClusters(
+        pixels: IntArray,
+        cropW: Int,
+        cropH: Int,
+        precomputedGreen: IntArray? = null,
+        precomputedRed: IntArray? = null,
+    ): Pair<List<DetectedCandle>, Int> {
+        val greenCounts = precomputedGreen ?: IntArray(cropW)
+        val redCounts = precomputedRed ?: IntArray(cropW)
+        if (precomputedGreen == null || precomputedRed == null) {
+            for (y in 0 until cropH) {
+                val rowOffset = y * cropW
+                for (x in 0 until cropW) {
+                    when (classifyCandlePixel(pixels[rowOffset + x])) {
+                        CandleColor.GREEN -> greenCounts[x]++
+                        CandleColor.RED -> redCounts[x]++
+                        null -> Unit
+                    }
+                }
+            }
+        }
+
+        // Tolerant per-column threshold so zoomed-out (30+ candle) Quotex charts are detected accurately
         val minPixelsPerCol = 2
         val colColors = arrayOfNulls<CandleColor>(cropW)
         for (x in 0 until cropW) {
             val g = greenCounts[x]
             val r = redCounts[x]
             colColors[x] = when {
-                g >= minPixelsPerCol && g > r * 1.2 -> CandleColor.GREEN
-                r >= minPixelsPerCol && r > g * 1.2 -> CandleColor.RED
+                g >= minPixelsPerCol && g > r * 1.15 -> CandleColor.GREEN
+                r >= minPixelsPerCol && r > g * 1.15 -> CandleColor.RED
                 else -> null
             }
         }
 
-        // Pass 2: cluster adjacent active columns of the same color (allowing 1px AA gap)
-        val maxCandleWidth = max(16, (cropW * 0.11f).toInt())
+        val maxCandleWidth = max(14, (cropW * 0.08f).toInt())
         val clusters = mutableListOf<DetectedCandle>()
+        var oversizedBlobCount = 0
         var x = 0
         while (x < cropW) {
             val color = colColors[x]
@@ -258,9 +357,6 @@ object ScreenChartAnalyzer {
                 if (colColors[scan] == color) {
                     endX = scan
                     scan++
-                } else if (scan + 1 < cropW && colColors[scan] == null && colColors[scan + 1] == color) {
-                    endX = scan + 1
-                    scan += 2
                 } else {
                     break
                 }
@@ -268,73 +364,18 @@ object ScreenChartAnalyzer {
             x = scan
 
             val clusterWidth = endX - startX + 1
-            if (clusterWidth < 2 || clusterWidth > maxCandleWidth) continue
-
-            val cluster = extractClusterMetrics(pixels, cropW, cropH, startX, endX, color)
+            if (clusterWidth > maxCandleWidth) {
+                oversizedBlobCount++
+                continue
+            }
+            if (clusterWidth < 1) continue
+            // Allow 1px thin candle bodies when zoomed out to 30+ candles, requiring vertical height >= 3
+            val cluster = extractClusterMetrics(pixels, cropW, cropH, startX, endX, color, minPixels = if (clusterWidth == 1) 3 else 4)
             if (cluster != null) {
                 clusters += cluster
             }
         }
-
-        if (clusters.size < MIN_CLUSTERS) {
-            return ScreenChartOutcome.NoChart(
-                "Too few candle columns (${clusters.size} candles detected, need $MIN_CLUSTERS+)",
-            )
-        }
-
-        val recent = clusters.takeLast(12)
-        val isFormingLast = recent.size >= 4 &&
-            (assumeLastCandleForming || isRightmostCandleVisuallyForming(recent))
-        val closedRaw = if (isFormingLast) recent.dropLast(1) else recent
-        val closedAll = if (isFormingLast && clusters.size >= 4) clusters.dropLast(1) else clusters
-        val formingRaw = if (isFormingLast) recent.last() else null
-
-        val sequence = recent.joinToString(" ") { it.color.shortCode }
-        val trend = computeTrend(closedRaw)
-        val zoneInfo = computeZone(closedAll, closedRaw.last())
-
-        val isOtc = detectedPairLabel.contains("OTC", ignoreCase = true)
-        val richAll = CandlePatternEngine.buildRichCandles(recent)
-        val richClosed = if (isFormingLast) richAll.dropLast(1) else richAll
-        val richForming = if (isFormingLast) richAll.last() else null
-
-        val patternContext = CandlePatternEngine.buildContext(
-            candles = richClosed,
-            trend = trend,
-            zone = zoneInfo.first,
-            posFromTop = zoneInfo.second,
-            isOtc = isOtc,
-            hasRoundNumberLevel = hasRoundNumberLevel,
-            isLastCandleForming = isFormingLast,
-            formingCandle = richForming,
-        )
-        val patternMatch = CandlePatternEngine.matchPatterns(patternContext)
-
-        val signal = buildScreenSignal(
-            detectedPairLabel = detectedPairLabel,
-            closedRecent = closedRaw,
-            formingRaw = formingRaw,
-            isFormingLast = isFormingLast,
-            sequence = sequence,
-            trend = trend,
-            zone = zoneInfo.first,
-            posFromTop = zoneInfo.second,
-            patternMatch = patternMatch,
-            patternContext = patternContext,
-            nowMillis = nowMillis,
-        )
-        return ScreenChartOutcome.Success(signal)
-    }
-
-    private fun isRightmostCandleVisuallyForming(candles: List<DetectedCandle>): Boolean {
-        if (candles.size < 4) return false
-        val last = candles.last()
-        val prior = candles.dropLast(1)
-        val medianBody = prior.map { it.bodyHeight.toDouble() }.sorted().let { it[it.size / 2] }.coerceAtLeast(1.0)
-        val medianTotal = prior.map { it.totalHeight.toDouble() }.sorted().let { it[it.size / 2] }.coerceAtLeast(1.0)
-        val tinyBody = last.bodyHeight <= 2 || last.bodyHeight <= (last.totalHeight * 0.16).toInt()
-        val muchSmaller = last.bodyHeight < medianBody * 0.72 || last.totalHeight < medianTotal * 0.65
-        return tinyBody || muchSmaller
+        return clusters to oversizedBlobCount
     }
 
     private fun extractClusterMetrics(
@@ -344,6 +385,7 @@ object ScreenChartAnalyzer {
         startX: Int,
         endX: Int,
         color: CandleColor,
+        minPixels: Int = 4,
     ): DetectedCandle? {
         var wickTop = Int.MAX_VALUE
         var wickBottom = -1
@@ -368,7 +410,7 @@ object ScreenChartAnalyzer {
             }
         }
 
-        if (totalMatching < 4 || wickBottom <= wickTop || (wickBottom - wickTop + 1) < 3) {
+        if (totalMatching < minPixels || wickBottom <= wickTop || (wickBottom - wickTop + 1) < 3) {
             return null
         }
 
@@ -424,308 +466,319 @@ object ScreenChartAnalyzer {
         val range = (maxY - minY).coerceAtLeast(10.0)
         val posFromTop = ((last.bodyCenterY - minY) / range).coerceIn(0.0, 1.0)
         val zone = when {
-            posFromTop <= 0.24 -> ChartZone.TOP_RESISTANCE
-            posFromTop >= 0.76 -> ChartZone.BOTTOM_SUPPORT
+            posFromTop <= 0.22 -> ChartZone.TOP_RESISTANCE
+            posFromTop >= 0.78 -> ChartZone.BOTTOM_SUPPORT
             else -> ChartZone.MID_RANGE
         }
         return zone to posFromTop
     }
 
-    private fun buildScreenSignal(
+    private fun buildStrictClosedSignal(
         detectedPairLabel: String,
-        closedRecent: List<DetectedCandle>,
-        formingRaw: DetectedCandle?,
-        isFormingLast: Boolean,
+        closedWindow: List<DetectedCandle>,
+        richClosed: List<RichChartCandle>,
+        totalClosedCount: Int,
         sequence: String,
         trend: ChartTrend,
         zone: ChartZone,
         posFromTop: Double,
+        nearResistance: Boolean,
+        nearSupport: Boolean,
         patternMatch: PatternMatchResult?,
-        patternContext: ChartContext,
         nowMillis: Long,
     ): SignalResult {
         val enterAt = SignalAnalyzer.nextMinuteOpenMillis(nowMillis)
         val endsAt = enterAt + 60_000L
-        val zoneSummary = "${trend.label} • ${zone.label}"
+        val zoneSummary = "${trend.label} • ${zone.label} (${totalClosedCount} closed)"
 
-        if (patternMatch != null) {
-            val reasons = buildList {
-                add(patternMatch.reason)
-                add(zoneSummary)
-            }
-            val failedReasons = patternMatch.conflictReason?.let { listOf(it) } ?: emptyList()
-            return SignalResult(
-                detectedPairLabel = detectedPairLabel,
-                direction = patternMatch.direction,
-                confidencePercent = patternMatch.confidence.coerceIn(
-                    if (patternMatch.direction == SignalDirection.WAIT) 38 else MIN_SCREEN_CONFIDENCE,
-                    if (patternMatch.direction == SignalDirection.WAIT) 49 else MAX_SCREEN_CONFIDENCE,
-                ),
-                signalTimeMillis = nowMillis,
-                enterAtMillis = enterAt,
-                endsAtMillis = endsAt,
-                isLiveData = false,
-                lastCandleTimeSec = null,
-                lastCandlePrice = null,
-                reasons = reasons,
-                failedReasons = failedReasons,
-                source = AnalysisSource.SCREEN_ANALYSIS,
-                detectedCandleSequence = sequence,
-                chartZoneSummary = zoneSummary,
-                matchedPatternName = patternMatch.patternName,
-                proximityWarning = patternMatch.proximityWarning,
-            )
-        }
-
-        val last = closedRecent.last()
-        val prev = if (closedRecent.size >= 2) closedRecent[closedRecent.lastIndex - 1] else last
-        val lastClosedRich = patternContext.candles.lastOrNull()
-        val medianBody = closedRecent.map { it.bodyHeight.toDouble() }
-            .sorted()
-            .let { it[it.size / 2] }
-            .coerceAtLeast(1.0)
-        val lastBodyRel = last.bodyHeight / medianBody
-        val hasUpperRejection = last.upperWick > last.bodyHeight * 0.85
-        val hasLowerRejection = last.lowerWick > last.bodyHeight * 0.85
-        val lastTwoGreen = closedRecent.size >= 2 && last.color == CandleColor.GREEN && prev.color == CandleColor.GREEN
-        val lastTwoRed = closedRecent.size >= 2 && last.color == CandleColor.RED && prev.color == CandleColor.RED
-        val lastWindow = closedRecent.takeLast(5)
-        val flips = if (lastWindow.size >= 2) {
-            (1 until lastWindow.size).count { lastWindow[it].color != lastWindow[it - 1].color }
-        } else {
-            0
-        }
-        val chartSpanY = (closedRecent.maxOf { it.wickBottomY } - closedRecent.minOf { it.wickTopY })
+        val spanY = (closedWindow.maxOf { it.wickBottomY } - closedWindow.minOf { it.wickTopY })
             .coerceAtLeast(12)
             .toDouble()
-        val smallCount = lastWindow.count {
-            it.bodyHeight <= medianBody * 0.72 ||
-                it.bodyHeight <= chartSpanY * 0.14 ||
-                it.bodyHeight <= 4
-        }
-        val lastIsIndecisive = last.bodyHeight <= (last.totalHeight * 0.24).toInt() &&
-            last.upperWick >= last.bodyHeight && last.lowerWick >= last.bodyHeight
+        val mid = closedWindow.size / 2
+        val riseRatio = (closedWindow.take(mid).map { it.bodyCenterY }.average() -
+            closedWindow.drop(mid).map { it.bodyCenterY }.average()) / spanY
 
-        val trulyChoppy = trend == ChartTrend.FLAT &&
-            (lastIsIndecisive || (lastWindow.size >= 4 && flips >= lastWindow.size - 2 && smallCount >= (lastWindow.size + 1) / 2 && !lastTwoGreen && !lastTwoRed))
-
-        if (trulyChoppy) {
-            return SignalResult(
-                detectedPairLabel = detectedPairLabel,
-                direction = SignalDirection.WAIT,
-                confidencePercent = 42,
-                signalTimeMillis = nowMillis,
-                enterAtMillis = enterAt,
-                endsAtMillis = endsAt,
-                isLiveData = false,
-                lastCandleTimeSec = null,
-                lastCandlePrice = null,
-                reasons = emptyList(),
-                failedReasons = listOf("Sideways choppy small candles — unclear"),
-                source = AnalysisSource.SCREEN_ANALYSIS,
-                detectedCandleSequence = sequence,
-                chartZoneSummary = zoneSummary,
-                matchedPatternName = "None matched",
-                proximityWarning = null,
+        // Check (a): Trend
+        val trendCheck = when (trend) {
+            ChartTrend.RISING -> SignalCheckResult(
+                id = CheckId.TREND,
+                vote = CheckVote.CALL,
+                strongDisagree = riseRatio > 0.20,
+                reasonBn = "আপট্রেন্ড (ঊর্ধ্বমুখী)",
+            )
+            ChartTrend.FALLING -> SignalCheckResult(
+                id = CheckId.TREND,
+                vote = CheckVote.PUT,
+                strongDisagree = riseRatio < -0.20,
+                reasonBn = "ডাউনট্রেন্ড (নিম্নমুখী)",
+            )
+            ChartTrend.FLAT -> SignalCheckResult(
+                id = CheckId.TREND,
+                vote = CheckVote.NEUTRAL,
+                strongDisagree = false,
+                reasonBn = "সাইডওয়েজ / স্পষ্ট নয়",
             )
         }
 
-        // Determine directional lean from the LAST CLOSED candle, trend, and S/R zone.
-        val greenCount = lastWindow.count { it.color == CandleColor.GREEN }
-        val redCount = lastWindow.count { it.color == CandleColor.RED }
-
-        val chosenDirection: SignalDirection
-        val reasons = mutableListOf<String>()
-        val failedReasons = mutableListOf<String>()
-        var conf = 54
-
-        when (trend) {
-            ChartTrend.RISING -> {
-                if (last.color == CandleColor.GREEN) {
-                    chosenDirection = SignalDirection.CALL
-                    conf = 68
-                    reasons += "Uptrend + closed green candle"
-                    if (lastTwoGreen) {
-                        conf += 5
-                        reasons += "2 green closes in a row"
-                    }
-                    if (lastBodyRel >= 1.0) conf += 3
-                    if (hasUpperRejection) {
-                        conf -= 6
-                        failedReasons += "Upper wick caution"
-                    }
-                } else if (lastTwoRed && lastBodyRel >= 1.0) {
-                    chosenDirection = SignalDirection.PUT
-                    conf = 56
-                    reasons += "2 red closes reversing uptrend"
-                    failedReasons += "Against uptrend — lower conf"
-                } else {
-                    chosenDirection = SignalDirection.CALL
-                    conf = 55
-                    reasons += "Uptrend after minor red pullback"
-                    failedReasons += "Last closed red — lower conf"
-                }
+        // Check (b): Support / Resistance
+        val lastClosed = richClosed.last()
+        val srCheck = when {
+            nearResistance -> {
+                val upperRejected = lastClosed.upperWick >= (lastClosed.bodyHeight * 0.7).toInt() ||
+                    lastClosed.color == ExtractedCandleColor.RED
+                SignalCheckResult(
+                    id = CheckId.SUPPORT_RESISTANCE,
+                    vote = if (upperRejected) CheckVote.PUT else CheckVote.NEUTRAL,
+                    strongDisagree = true,
+                    reasonBn = if (upperRejected) {
+                        "resistance থেকে rejection"
+                    } else {
+                        SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN
+                    },
+                )
             }
-            ChartTrend.FALLING -> {
-                if (last.color == CandleColor.RED) {
-                    chosenDirection = SignalDirection.PUT
-                    conf = 68
-                    reasons += "Downtrend + closed red candle"
-                    if (lastTwoRed) {
-                        conf += 5
-                        reasons += "2 red closes in a row"
-                    }
-                    if (lastBodyRel >= 1.0) conf += 3
-                    if (hasLowerRejection) {
-                        conf -= 6
-                        failedReasons += "Lower wick caution"
-                    }
-                } else if (lastTwoGreen && lastBodyRel >= 1.0) {
-                    chosenDirection = SignalDirection.CALL
-                    conf = 56
-                    reasons += "2 green closes reversing downtrend"
-                    failedReasons += "Against downtrend — lower conf"
-                } else {
-                    chosenDirection = SignalDirection.PUT
-                    conf = 55
-                    reasons += "Downtrend after minor green bounce"
-                    failedReasons += "Last closed green — lower conf"
-                }
+            nearSupport -> {
+                val lowerRejected = lastClosed.lowerWick >= (lastClosed.bodyHeight * 0.7).toInt() ||
+                    lastClosed.color == ExtractedCandleColor.GREEN
+                SignalCheckResult(
+                    id = CheckId.SUPPORT_RESISTANCE,
+                    vote = if (lowerRejected) CheckVote.CALL else CheckVote.NEUTRAL,
+                    strongDisagree = true,
+                    reasonBn = if (lowerRejected) {
+                        "support থেকে bounce"
+                    } else {
+                        SignalRuleGate.MSG_SUPPORT_PULLBACK_BN
+                    },
+                )
             }
-            ChartTrend.FLAT -> {
-                val bullLean = lastTwoGreen ||
-                    (last.color == CandleColor.GREEN && (greenCount > redCount || hasLowerRejection || lastBodyRel >= 0.95))
-                val bearLean = lastTwoRed ||
-                    (last.color == CandleColor.RED && (redCount > greenCount || hasUpperRejection || lastBodyRel >= 0.95))
-                chosenDirection = when {
-                    bullLean && !bearLean -> SignalDirection.CALL
-                    bearLean && !bullLean -> SignalDirection.PUT
-                    last.color == CandleColor.GREEN -> SignalDirection.CALL
-                    else -> SignalDirection.PUT
-                }
-                conf = if (lastTwoGreen || lastTwoRed) 59 else 53
-                val leanWord = if (chosenDirection == SignalDirection.CALL) "bullish" else "bearish"
-                reasons += "Sideways range, slight $leanWord lean"
-                failedReasons += "Flat trend — lower conf"
-            }
+            trend == ChartTrend.RISING && posFromTop in 0.23..0.77 -> SignalCheckResult(
+                id = CheckId.SUPPORT_RESISTANCE,
+                vote = CheckVote.CALL,
+                strongDisagree = false,
+                reasonBn = "মাঝামাঝি জোন — উপরে জায়গা আছে",
+            )
+            trend == ChartTrend.FALLING && posFromTop in 0.23..0.77 -> SignalCheckResult(
+                id = CheckId.SUPPORT_RESISTANCE,
+                vote = CheckVote.PUT,
+                strongDisagree = false,
+                reasonBn = "মাঝামাঝি জোন — নিচে জায়গা আছে",
+            )
+            else -> SignalCheckResult(
+                id = CheckId.SUPPORT_RESISTANCE,
+                vote = CheckVote.NEUTRAL,
+                strongDisagree = false,
+                reasonBn = "মাঝামাঝি জোন — পরিষ্কার S/R নেই",
+            )
         }
 
-        // Zone agreement bonus / strict S/R breakout-breakdown gate
-        var proximityWarning: String? = null
-        if (chosenDirection == SignalDirection.CALL) {
-            if (zone == ChartZone.BOTTOM_SUPPORT) {
-                conf += 5
-                reasons += "Bounce near support"
-            } else if (zone == ChartZone.MID_RANGE && !patternContext.isNearResistance) {
-                conf += 3
-            }
-            if (patternContext.isNearResistance || posFromTop <= 0.22) {
-                proximityWarning = "Near resistance - pullback may come"
-                val clearBreakout = lastClosedRich != null &&
-                    CandlePatternEngine.isStrongBullishBreakout(
-                        closedCandle = lastClosedRich,
-                        priorSwingHighY = patternContext.priorSwingHighY,
-                        candles = patternContext.candles,
-                    )
-                if (!clearBreakout) {
-                    return SignalResult(
-                        detectedPairLabel = detectedPairLabel,
-                        direction = SignalDirection.WAIT,
-                        confidencePercent = 44,
-                        signalTimeMillis = nowMillis,
-                        enterAtMillis = enterAt,
-                        endsAtMillis = endsAt,
-                        isLiveData = false,
-                        lastCandleTimeSec = null,
-                        lastCandlePrice = null,
-                        reasons = emptyList(),
-                        failedReasons = listOf("At resistance — no clear breakout"),
-                        source = AnalysisSource.SCREEN_ANALYSIS,
-                        detectedCandleSequence = sequence,
-                        chartZoneSummary = zoneSummary,
-                        matchedPatternName = "None matched",
-                        proximityWarning = proximityWarning,
-                    )
-                }
-                conf = (conf - 4).coerceAtMost(76)
-                failedReasons += "Breakout at resistance — watch retest"
-            }
-        } else {
-            if (zone == ChartZone.TOP_RESISTANCE) {
-                conf += 5
-                reasons += "Rejection near resistance"
-            } else if (zone == ChartZone.MID_RANGE && !patternContext.isNearSupport) {
-                conf += 3
-            }
-            if (patternContext.isNearSupport || posFromTop >= 0.78) {
-                proximityWarning = "Near support - pullback may come"
-                val clearBreakdown = lastClosedRich != null &&
-                    CandlePatternEngine.isStrongBearishBreakdown(
-                        closedCandle = lastClosedRich,
-                        priorSwingLowY = patternContext.priorSwingLowY,
-                        candles = patternContext.candles,
-                    )
-                if (!clearBreakdown) {
-                    return SignalResult(
-                        detectedPairLabel = detectedPairLabel,
-                        direction = SignalDirection.WAIT,
-                        confidencePercent = 44,
-                        signalTimeMillis = nowMillis,
-                        enterAtMillis = enterAt,
-                        endsAtMillis = endsAt,
-                        isLiveData = false,
-                        lastCandleTimeSec = null,
-                        lastCandlePrice = null,
-                        reasons = emptyList(),
-                        failedReasons = listOf("At support — no clear breakdown"),
-                        source = AnalysisSource.SCREEN_ANALYSIS,
-                        detectedCandleSequence = sequence,
-                        chartZoneSummary = zoneSummary,
-                        matchedPatternName = "None matched",
-                        proximityWarning = proximityWarning,
-                    )
-                }
-                conf = (conf - 4).coerceAtMost(76)
-                failedReasons += "Breakdown at support — watch retest"
-            }
-        }
+        // Check (c): Last 3 closed candles (wicks, bodies, patterns)
+        val patternCheck = buildLast3ClosedPatternCheck(richClosed.takeLast(3), patternMatch)
 
-        // Forming-candle caution (keeps directional signal with lower confidence)
-        if (isFormingLast) {
-            val opposes = (chosenDirection == SignalDirection.CALL && formingRaw?.color == CandleColor.RED) ||
-                (chosenDirection == SignalDirection.PUT && formingRaw?.color == CandleColor.GREEN)
-            conf -= if (opposes) 6 else 3
-            failedReasons += if (opposes) {
-                "Forming candle opposes — lower conf"
-            } else {
-                "Live candle forming — used closed"
-            }
-        }
-
-        val finalConf = conf.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
-        val finalWarning = proximityWarning ?: CandlePatternEngine.evaluateProximityWarning(
-            direction = chosenDirection,
-            isNearResistance = patternContext.isNearResistance,
-            isNearSupport = patternContext.isNearSupport,
+        // Check (d): Indicators (local pixel engine cannot read RSI/EMA/MACD text/lines; NEVER compute/invent)
+        val indicatorCheck = SignalCheckResult(
+            id = CheckId.INDICATORS,
+            vote = CheckVote.UNAVAILABLE,
+            strongDisagree = false,
+            reasonBn = SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN,
         )
+
+        val orderedChecks = listOf(trendCheck, srCheck, patternCheck, indicatorCheck)
+
+        // Proposed direction from check consensus or matched pattern (still strictly gated by SignalRuleGate)
+        val callVotes = orderedChecks.count { it.vote == CheckVote.CALL }
+        val putVotes = orderedChecks.count { it.vote == CheckVote.PUT }
+        val proposedDirection = when {
+            patternMatch != null && patternMatch.direction != SignalDirection.WAIT -> patternMatch.direction
+            callVotes >= SignalRuleGate.MIN_AGREEING_CHECKS -> SignalDirection.CALL
+            putVotes >= SignalRuleGate.MIN_AGREEING_CHECKS -> SignalDirection.PUT
+            else -> SignalDirection.WAIT
+        }
+
+        val rawConfidence = when {
+            patternMatch != null && patternMatch.direction == proposedDirection ->
+                patternMatch.confidence.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
+            proposedDirection != SignalDirection.WAIT -> {
+                var base = 64
+                if (callVotes == 3 || putVotes == 3) base += 6
+                if (lastClosed.isMarubozu || lastClosed.isEngulfing) base += 4
+                base.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
+            }
+            else -> 0
+        }
+
+        // For strict S/R checking: only mark trend check strongDisagree against OPPOSITE direction
+        val gateChecks = orderedChecks.map { check ->
+            when (check.id) {
+                CheckId.TREND -> {
+                    val strongOpp = (proposedDirection == SignalDirection.CALL && check.vote == CheckVote.PUT && check.strongDisagree) ||
+                        (proposedDirection == SignalDirection.PUT && check.vote == CheckVote.CALL && check.strongDisagree)
+                    check.copy(strongDisagree = strongOpp)
+                }
+                CheckId.SUPPORT_RESISTANCE -> {
+                    val strongOpp = (nearResistance && proposedDirection == SignalDirection.CALL) ||
+                        (nearSupport && proposedDirection == SignalDirection.PUT)
+                    check.copy(strongDisagree = strongOpp)
+                }
+                else -> check
+            }
+        }
+
+        val gate = SignalRuleGate.evaluate(
+            visibleClosedCandles = totalClosedCount,
+            isChartClear = true,
+            nearResistance = nearResistance,
+            nearSupport = nearSupport,
+            checks = gateChecks,
+            proposedDirection = proposedDirection,
+            proposedConfidence = rawConfidence,
+            existingPullbackWarningBn = patternMatch?.proximityWarning,
+        )
+
+        val reasons = if (gate.direction != SignalDirection.WAIT) {
+            buildList {
+                patternMatch?.reason?.let { add(it) }
+                add(zoneSummary)
+            }.take(3)
+        } else {
+            emptyList()
+        }
+
+        val failedReasons = if (gate.direction == SignalDirection.WAIT) {
+            listOfNotNull(gate.blockedReasonBn).ifEmpty { listOf(SignalRuleGate.MSG_NOT_ENOUGH_AGREE_BN) }
+        } else {
+            emptyList()
+        }
 
         return SignalResult(
             detectedPairLabel = detectedPairLabel,
-            direction = chosenDirection,
-            confidencePercent = finalConf,
+            direction = gate.direction,
+            confidencePercent = gate.confidencePercent,
             signalTimeMillis = nowMillis,
             enterAtMillis = enterAt,
             endsAtMillis = endsAt,
             isLiveData = false,
             lastCandleTimeSec = null,
             lastCandlePrice = null,
-            reasons = reasons.take(3),
-            failedReasons = failedReasons.take(2),
+            reasons = reasons,
+            failedReasons = failedReasons,
             source = AnalysisSource.SCREEN_ANALYSIS,
             detectedCandleSequence = sequence,
             chartZoneSummary = zoneSummary,
+            matchedPatternName = patternMatch?.patternName ?: "None matched",
+            proximityWarning = gate.proximityWarningBn,
+            shortReason = gate.shortReason,
+            checkReasonsBn = gate.checkReasonsBn,
+            checkResults = gate.orderedChecks,
+            visibleClosedCandleCount = totalClosedCount,
+            isChartClear = true,
+            nearResistance = nearResistance,
+            nearSupport = nearSupport,
+        )
+    }
+
+    private fun buildLast3ClosedPatternCheck(
+        last3: List<RichChartCandle>,
+        patternMatch: PatternMatchResult?,
+    ): SignalCheckResult {
+        if (last3.isEmpty()) {
+            return SignalCheckResult(
+                id = CheckId.PATTERN_3_CANDLE,
+                vote = CheckVote.UNAVAILABLE,
+                strongDisagree = false,
+                reasonBn = "শেষ ৩টি বন্ধ ক্যান্ডেল পড়া যায়নি",
+            )
+        }
+
+        val c0 = last3.last()
+        val c1 = if (last3.size >= 2) last3[last3.size - 2] else null
+        val seq = last3.joinToString("-") { it.color.code }
+
+        val strongIndecision = c0.isDoji || c0.isSpinningTop
+        val wickDesc = when {
+            c0.isPinBarHammer -> "pin bar/hammer (নিচের লম্বা wick)"
+            c0.isShootingStar -> "shooting star (উপরের লম্বা wick)"
+            c0.isMarubozu -> "marubozu (শক্ত বডি)"
+            c0.isEngulfing -> "engulfing"
+            c0.isDoji -> "doji (ছোট বডি, অনিশ্চিত)"
+            c0.isSpinningTop -> "spinning top (উভয় দিকে wick)"
+            c0.lowerWick > c0.bodyHeight * 1.2 -> "নিচের rejection wick"
+            c0.upperWick > c0.bodyHeight * 1.2 -> "উপরের rejection wick"
+            c0.color == ExtractedCandleColor.GREEN -> "সবুজ বন্ধ ক্যান্ডেল"
+            else -> "লাল বন্ধ ক্যান্ডেল"
+        }
+
+        val candleVote = when {
+            patternMatch != null && patternMatch.direction == SignalDirection.CALL -> CheckVote.CALL
+            patternMatch != null && patternMatch.direction == SignalDirection.PUT -> CheckVote.PUT
+            strongIndecision -> CheckVote.NEUTRAL
+            c0.isPinBarHammer -> CheckVote.CALL
+            c0.isShootingStar -> CheckVote.PUT
+            c0.isMarubozu || c0.isEngulfing ->
+                if (c0.color == ExtractedCandleColor.GREEN) CheckVote.CALL else CheckVote.PUT
+            c0.color == ExtractedCandleColor.GREEN && c1?.color == ExtractedCandleColor.GREEN -> CheckVote.CALL
+            c0.color == ExtractedCandleColor.RED && c1?.color == ExtractedCandleColor.RED -> CheckVote.PUT
+            c0.color == ExtractedCandleColor.GREEN && c0.bodyHeight > c0.upperWick -> CheckVote.CALL
+            c0.color == ExtractedCandleColor.RED && c0.bodyHeight > c0.lowerWick -> CheckVote.PUT
+            else -> CheckVote.NEUTRAL
+        }
+
+        val patternTag = patternMatch?.patternName?.takeIf { it.isNotBlank() && it != "None matched" }
+        val reasonBn = if (patternTag != null) {
+            "[$seq] $wickDesc ($patternTag)"
+        } else {
+            "[$seq] $wickDesc"
+        }
+
+        return SignalCheckResult(
+            id = CheckId.PATTERN_3_CANDLE,
+            vote = candleVote,
+            strongDisagree = false,
+            reasonBn = reasonBn,
+        )
+    }
+
+    private fun unclearChartSignal(
+        detectedPairLabel: String,
+        nowMillis: Long,
+    ): SignalResult {
+        val enterAt = SignalAnalyzer.nextMinuteOpenMillis(nowMillis)
+        val checks = SignalRuleGate.defaultUnavailableChecks(
+            trendReasonBn = SignalRuleGate.MSG_UNCLEAR_CHART_BN,
+            srReasonBn = "পড়া যায়নি",
+            patternReasonBn = "পড়া যায়নি",
+            indicatorReasonBn = SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN,
+        )
+        val gate = SignalRuleGate.evaluate(
+            visibleClosedCandles = null,
+            isChartClear = false,
+            nearResistance = false,
+            nearSupport = false,
+            checks = checks,
+            proposedDirection = SignalDirection.WAIT,
+            proposedConfidence = 0,
+        )
+        return SignalResult(
+            detectedPairLabel = detectedPairLabel,
+            direction = SignalDirection.WAIT,
+            confidencePercent = 0,
+            signalTimeMillis = nowMillis,
+            enterAtMillis = enterAt,
+            endsAtMillis = enterAt + 60_000L,
+            isLiveData = false,
+            lastCandleTimeSec = null,
+            lastCandlePrice = null,
+            reasons = emptyList(),
+            failedReasons = listOf(SignalRuleGate.MSG_UNCLEAR_CHART_BN),
+            source = AnalysisSource.SCREEN_ANALYSIS,
+            detectedCandleSequence = null,
+            chartZoneSummary = "Unclear image",
             matchedPatternName = "None matched",
-            proximityWarning = finalWarning,
+            proximityWarning = null,
+            shortReason = gate.shortReason,
+            checkReasonsBn = gate.checkReasonsBn,
+            checkResults = gate.orderedChecks,
+            visibleClosedCandleCount = null,
+            isChartClear = false,
         )
     }
 

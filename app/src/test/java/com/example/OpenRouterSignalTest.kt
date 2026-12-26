@@ -8,6 +8,9 @@ import com.example.domain.GeminiOpinion
 import com.example.domain.GeminiSignalCombiner
 import com.example.domain.raceAiProviders
 import com.example.model.AnalysisSource
+import com.example.model.CheckId
+import com.example.model.CheckVote
+import com.example.model.SignalCheckResult
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
 import kotlinx.coroutines.delay
@@ -33,7 +36,7 @@ class OpenRouterSignalTest {
             ),
             OpenRouterVisionClient.MODEL_FALLBACK_ORDER,
         )
-        assertEquals(120, OpenRouterVisionClient.MAX_TOKENS)
+        assertEquals(420, OpenRouterVisionClient.MAX_TOKENS)
         assertEquals(0.1, OpenRouterVisionClient.TEMPERATURE, 1e-6)
         assertEquals(7_000L, OpenRouterVisionClient.PER_ATTEMPT_TIMEOUT_MS)
         assertEquals(3, OpenRouterVisionClient.MAX_MODEL_ATTEMPTS)
@@ -321,6 +324,12 @@ class OpenRouterSignalTest {
         assertEquals(85, opinion!!.confidencePercent)
         assertTrue(opinion.pullbackWarning)
 
+        val checks = listOf(
+            SignalCheckResult(CheckId.TREND, CheckVote.CALL, false, "আপট্রেন্ড"),
+            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.CALL, false, "মাঝামাঝি"),
+            SignalCheckResult(CheckId.PATTERN_3_CANDLE, CheckVote.CALL, false, "engulfing"),
+            SignalCheckResult(CheckId.INDICATORS, CheckVote.UNAVAILABLE, false, "দেখা যাচ্ছে না"),
+        )
         val local = SignalResult(
             detectedPairLabel = "GBP/USD (OTC)",
             direction = SignalDirection.CALL,
@@ -328,12 +337,16 @@ class OpenRouterSignalTest {
             signalTimeMillis = 1_000L,
             enterAtMillis = 5_000L,
             endsAtMillis = 65_000L,
-            isLiveData = true,
+            isLiveData = false,
             lastCandleTimeSec = 1L,
             lastCandlePrice = 1.27,
             reasons = listOf("Trend up"),
             failedReasons = emptyList(),
             source = AnalysisSource.SCREEN_ANALYSIS,
+            checkResults = checks,
+            checkReasonsBn = checks.map { it.formatLineBn() },
+            visibleClosedCandleCount = 35,
+            isChartClear = true,
         )
         val combined = GeminiSignalCombiner.combine(local, opinion)
         assertEquals(SignalDirection.CALL, combined.direction)

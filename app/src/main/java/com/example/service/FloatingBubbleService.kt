@@ -260,6 +260,7 @@ class FloatingBubbleService : Service() {
                                         hideOverlay = isCurrentlyExpanded,
                                     )
                                 },
+                                historyContext = this@FloatingBubbleService,
                             )
                         }
                         val afterFire = System.currentTimeMillis()

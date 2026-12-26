@@ -112,9 +112,13 @@ object BubbleStateHolder {
     private val _lastSignal = MutableStateFlow<SignalResult?>(null)
     val lastSignal: StateFlow<SignalResult?> = _lastSignal.asStateFlow()
 
-    private val _indicatorSummary = MutableStateFlow(
-        indicatorEngine.snapshot(CandleTimeframe.DEFAULT).formatSummary(),
-    )
+    private val _historyEntries = MutableStateFlow<List<SignalHistoryEntry>>(emptyList())
+    val historyEntries: StateFlow<List<SignalHistoryEntry>> = _historyEntries.asStateFlow()
+
+    private val _pairWinRates = MutableStateFlow<List<PairWinRateStat>>(emptyList())
+    val pairWinRates: StateFlow<List<PairWinRateStat>> = _pairWinRates.asStateFlow()
+
+    private val _indicatorSummary = MutableStateFlow(CHART_ONLY_INDICATOR_STATUS)
     val indicatorSummary: StateFlow<String> = _indicatorSummary.asStateFlow()
 
     fun setServiceRunning(running: Boolean) {
@@ -164,21 +168,52 @@ object BubbleStateHolder {
         val saved = AutoPreferencesStore.loadTimeframe(context)
         _autoTimeframe.value = saved
         autoScheduler.onTimeframeChanged(saved, nowMillis)
-        refreshIndicatorSummary(saved)
+        refreshIndicatorSummary()
         refreshGeminiSettingsState(context)
+        val loadedHistory = SignalHistoryStore.load(context)
+        _historyEntries.value = loadedHistory
+        _pairWinRates.value = SignalHistoryMath.computePairWinRates(loadedHistory)
         if (_isAutoModeEnabled.value) {
             updateAutoCountdown(nowMillis)
         }
     }
 
-    private fun refreshIndicatorSummary(
-        timeframe: CandleTimeframe = _autoTimeframe.value,
-        includePending: Boolean = false,
+    fun markHistoryOutcome(context: Context, entryId: String, outcome: SignalOutcomeMark) {
+        val updated = SignalHistoryStore.updateOutcome(context, entryId, outcome)
+        _historyEntries.value = updated
+        _pairWinRates.value = SignalHistoryMath.computePairWinRates(updated)
+    }
+
+    private fun recordSignalHistory(
+        context: Context?,
+        signal: SignalResult,
+        timeframe: CandleTimeframe,
     ) {
-        _indicatorSummary.value = indicatorEngine.snapshot(
-            timeframe = timeframe,
-            includePending = includePending,
-        ).formatSummary()
+        val appContext = context?.applicationContext ?: return
+        val updated = SignalHistoryStore.append(
+            context = appContext,
+            signal = signal,
+            timeframeLabel = timeframe.shortLabel,
+        )
+        _historyEntries.value = updated
+        _pairWinRates.value = SignalHistoryMath.computePairWinRates(updated)
+    }
+
+    private fun refreshIndicatorSummary(
+        @Suppress("UNUSED_PARAMETER") timeframe: CandleTimeframe = _autoTimeframe.value,
+        @Suppress("UNUSED_PARAMETER") includePending: Boolean = false,
+        signal: SignalResult? = null,
+    ) {
+        val indCheck = signal?.checkResults?.firstOrNull {
+            it.id == com.example.model.CheckId.INDICATORS
+        }
+        _indicatorSummary.value = if (indCheck != null &&
+            indCheck.vote != com.example.model.CheckVote.UNAVAILABLE
+        ) {
+            "Indicators: ${indCheck.reasonBn}"
+        } else {
+            CHART_ONLY_INDICATOR_STATUS
+        }
     }
 
     fun refreshGeminiSettingsState(context: Context) {
@@ -586,9 +621,12 @@ object BubbleStateHolder {
                         }
                     }
 
-                    _lastSignal.value = liveResult
-                    _scanState.value = BubbleScanState.Result(liveResult)
-                    notifyVoiceIfEnabled(liveResult)
+                    val manualTf = _autoTimeframe.value
+                    val liveResultWithTf = liveResult.copy(timeframeLabel = manualTf.shortLabel)
+                    _lastSignal.value = liveResultWithTf
+                    _scanState.value = BubbleScanState.Result(liveResultWithTf)
+                    recordSignalHistory(geminiContext, liveResultWithTf, manualTf)
+                    notifyVoiceIfEnabled(liveResultWithTf)
                 }
 
                 is ScreenCaptureOutcome.Captured -> {
@@ -654,20 +692,9 @@ object BubbleStateHolder {
                         is ScreenChartOutcome.Success -> {
                             _scanState.value = BubbleScanState.Scanning(stepIndex = 2, isScreenMode = true)
                             delay(800L)
-                            val detectedClose = chartOutcome.signal.lastCandlePrice
-                            if (detectedClose != null) {
-                                indicatorEngine.recordPrice(
-                                    timeframe = manualTf,
-                                    pairLabel = pairLabel,
-                                    price = detectedClose,
-                                    timestampMillis = System.currentTimeMillis(),
-                                )
-                                refreshIndicatorSummary(manualTf)
-                            }
-                            val indicatorSnapshot = indicatorEngine.snapshot(manualTf)
-                            val localWithIndicators = IndicatorEngine.applyToSignal(
-                                signal = chartOutcome.signal,
-                                snapshot = indicatorSnapshot,
+                            val localSignal = chartOutcome.signal.copy(
+                                expiryLabel = manualTf.expiryLabel,
+                                timeframeLabel = manualTf.shortLabel,
                             )
                             val aiPair = aiDeferred?.await()
                             val geminiOpinion = if (aiPair != null) {
@@ -676,9 +703,12 @@ object BubbleStateHolder {
                             } else {
                                 null
                             }
-                            val finalSignal = GeminiSignalCombiner.combine(localWithIndicators, geminiOpinion)
+                            // v1.9: do NOT satisfy check (d) with computed IndicatorEngine values
+                            val finalSignal = GeminiSignalCombiner.combine(localSignal, geminiOpinion)
+                            refreshIndicatorSummary(signal = finalSignal)
                             _lastSignal.value = finalSignal
                             _scanState.value = BubbleScanState.Result(finalSignal)
+                            recordSignalHistory(geminiContext, finalSignal, manualTf)
                             notifyVoiceIfEnabled(finalSignal)
                         }
 
@@ -757,6 +787,7 @@ object BubbleStateHolder {
         periodStartMillis: Long,
         timeframe: CandleTimeframe,
         captureScreenFrame: suspend () -> ScreenCaptureOutcome,
+        historyContext: Context? = null,
     ) {
         if (!_isServiceRunning.value || !_isAutoModeEnabled.value) return
         if (activeScanJob?.isActive == true) return
@@ -768,59 +799,37 @@ object BubbleStateHolder {
             if (captureOutcome !is ScreenCaptureOutcome.Captured) {
                 return
             }
-            val (pairLabel, chartOutcome, liveSnapshot) = withContext(Dispatchers.Default) {
-                analyzeCapturedBitmapWithLiveCandle(captureOutcome.bitmap)
+            val (pairLabel, chartOutcome) = withContext(Dispatchers.Default) {
+                analyzeCapturedBitmap(captureOutcome.bitmap)
             }
             if (!_isServiceRunning.value || !_isAutoModeEnabled.value) return
             if (activeScanJob?.isActive == true) return
 
             when (chartOutcome) {
                 is ScreenChartOutcome.Success -> {
-                    val baseWithMomentum = if (liveSnapshot != null) {
-                        val assessment = autoMomentumTracker.recordAndAssess(liveSnapshot)
-                        autoMomentumTracker.applyToSignal(chartOutcome.signal, assessment)
-                    } else {
-                        chartOutcome.signal.copy(
-                            shortReason = AutoMomentumTracker.deriveShortReason(chartOutcome.signal),
-                        )
-                    }
-                    val detectedClose = chartOutcome.signal.lastCandlePrice
-                    if (detectedClose != null) {
-                        indicatorEngine.commitPeriodClose(
-                            timeframe = timeframe,
-                            pairLabel = pairLabel,
-                            price = detectedClose,
-                            periodStartMillis = periodStartMillis,
-                            timestampMillis = System.currentTimeMillis(),
-                        )
-                        refreshIndicatorSummary(timeframe)
-                    }
-                    val indicatorSnapshot = indicatorEngine.snapshot(timeframe)
-                    val baseWithIndicators = IndicatorEngine.applyToSignal(
-                        signal = baseWithMomentum,
-                        snapshot = indicatorSnapshot,
-                    )
+                    // v1.9: ALWAYS ignore the live unclosed candle and NEVER use computed IndicatorEngine values
                     val nextCandleOpenMillis = periodStartMillis + timeframe.periodMs
                     val periodKey = "${timeframe.shortLabel}:$periodStartMillis"
-                    // Non-blocking synchronous read of any AI opinion pre-fetched for THIS candle
                     val cachedOpinion = consumeCachedGeminiOpinion(periodKey)
                     val combinedSignal = GeminiSignalCombiner.combine(
-                        localSignal = baseWithIndicators.copy(
+                        localSignal = chartOutcome.signal.copy(
                             enterAtMillis = nextCandleOpenMillis,
                             endsAtMillis = nextCandleOpenMillis + timeframe.periodMs,
                             expiryLabel = timeframe.expiryLabel,
+                            timeframeLabel = timeframe.shortLabel,
                         ),
                         geminiOpinion = cachedOpinion,
                     )
+                    refreshIndicatorSummary(signal = combinedSignal)
                     val minuteIndex = AutoCandleScheduler.minuteOf(periodStartMillis + timeframe.triggerOffsetMs)
                     _lastSignal.value = combinedSignal
                     _scanState.value = BubbleScanState.Result(combinedSignal)
+                    recordSignalHistory(historyContext, combinedSignal, timeframe)
                     notifyVoiceIfEnabled(
                         signal = combinedSignal,
                         scheduledMinuteIndex = minuteIndex,
                         periodKey = periodKey,
                     )
-                    // Start fresh momentum tracking for the next candle period
                     autoMomentumTracker.reset()
                 }
 
@@ -890,4 +899,5 @@ object BubbleStateHolder {
     }
 
     private const val MANUAL_GEMINI_TIMEOUT_MS = 20_000L
+    private const val CHART_ONLY_INDICATOR_STATUS = "Indicators: দেখা যাচ্ছে না (chart only)"
 }

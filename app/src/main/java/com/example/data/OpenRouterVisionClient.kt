@@ -351,7 +351,7 @@ class OpenRouterVisionClient(
     companion object {
         const val ENDPOINT_URL = "https://openrouter.ai/api/v1/chat/completions"
         const val NO_MODEL_AVAILABLE_MESSAGE = "No OpenRouter model available"
-        const val MAX_TOKENS = 120
+        const val MAX_TOKENS = 420
         const val TEMPERATURE = 0.1
         const val PER_ATTEMPT_TIMEOUT_MS = 7_000L
         const val DEFAULT_TOTAL_DEADLINE_MS = 20_000L

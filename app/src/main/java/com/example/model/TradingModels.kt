@@ -20,6 +20,29 @@ enum class AnalysisSource {
     UNAVAILABLE,
 }
 
+enum class CheckId(val orderNumberBn: String, val labelBn: String) {
+    TREND("১", "ট্রেন্ড"),
+    SUPPORT_RESISTANCE("২", "S/R"),
+    PATTERN_3_CANDLE("৩", "প্যাটার্ন"),
+    INDICATORS("৪", "RSI/EMA/MACD"),
+}
+
+enum class CheckVote {
+    CALL,
+    PUT,
+    NEUTRAL,
+    UNAVAILABLE,
+}
+
+data class SignalCheckResult(
+    val id: CheckId,
+    val vote: CheckVote,
+    val strongDisagree: Boolean = false,
+    val reasonBn: String,
+) {
+    fun formatLineBn(): String = "${id.orderNumberBn}) ${id.labelBn}: $reasonBn"
+}
+
 enum class CandleTimeframe(
     val minutes: Int,
     val shortLabel: String,
@@ -83,6 +106,13 @@ data class SignalResult(
     val proximityWarning: String? = null,
     val currentPriceLabel: String? = null,
     val shortReason: String? = null,
+    val checkReasonsBn: List<String> = emptyList(),
+    val checkResults: List<SignalCheckResult> = emptyList(),
+    val visibleClosedCandleCount: Int? = null,
+    val isChartClear: Boolean = true,
+    val nearResistance: Boolean = false,
+    val nearSupport: Boolean = false,
+    val timeframeLabel: String? = null,
 )
 
 sealed interface BubbleScanState {

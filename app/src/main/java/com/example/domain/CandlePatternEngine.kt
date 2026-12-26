@@ -806,36 +806,21 @@ object CandlePatternEngine {
             }
         }
 
-        // Strict S/R breakout/breakdown gate:
-        // Near resistance, block CALL unless clear strong closed breakout.
-        // Near support, block PUT unless clear strong closed breakdown.
+        // Strict v1.9 S/R proximity block:
+        // NEVER give CALL just below resistance and NEVER give PUT just above support.
         if (rawDirection == SignalDirection.CALL && context.isNearResistance) {
-            proximityWarning = "Near resistance - pullback may come"
-            val clearBreakout = lastClosed != null &&
-                isStrongBullishBreakout(lastClosed, context.priorSwingHighY, context.candles)
-            if (!clearBreakout) {
-                finalDirection = SignalDirection.WAIT
-                conf = 44
-                conflictReason = "At resistance — no clear breakout"
-            } else {
-                conf = (conf - 4).coerceAtMost(78)
-                conflictReason = "Resistance breakout — watch retest"
-            }
+            proximityWarning = SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN
+            finalDirection = SignalDirection.WAIT
+            conf = 0
+            conflictReason = SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN
         } else if (rawDirection == SignalDirection.PUT && context.isNearSupport) {
-            proximityWarning = "Near support - pullback may come"
-            val clearBreakdown = lastClosed != null &&
-                isStrongBearishBreakdown(lastClosed, context.priorSwingLowY, context.candles)
-            if (!clearBreakdown) {
-                finalDirection = SignalDirection.WAIT
-                conf = 44
-                conflictReason = "At support — no clear breakdown"
-            } else {
-                conf = (conf - 4).coerceAtMost(78)
-                conflictReason = "Support breakdown — watch retest"
-            }
+            proximityWarning = SignalRuleGate.MSG_SUPPORT_PULLBACK_BN
+            finalDirection = SignalDirection.WAIT
+            conf = 0
+            conflictReason = SignalRuleGate.MSG_SUPPORT_PULLBACK_BN
         }
 
-        // Partial conflicts: prefer directional signal with honest lower confidence instead of WAIT
+        // Partial conflicts: adjust confidence honestly
         if (finalDirection == SignalDirection.CALL) {
             if (context.trend == ScreenChartAnalyzer.ChartTrend.FALLING && !context.isNearSupport) {
                 conf = (conf - 16).coerceIn(50, 62)
@@ -854,22 +839,8 @@ object CandlePatternEngine {
             }
         }
 
-        // Forming-candle caution (still prefers directional signal when closed setup holds)
-        if (context.isLastCandleForming && finalDirection != SignalDirection.WAIT) {
-            val forming = context.formingCandle
-            val opposes = (finalDirection == SignalDirection.CALL && forming?.color == ExtractedCandleColor.RED) ||
-                (finalDirection == SignalDirection.PUT && forming?.color == ExtractedCandleColor.GREEN)
-            conf -= if (opposes) 6 else 3
-            val formingNote = if (opposes) {
-                "Forming candle opposes — lower conf"
-            } else {
-                "Live candle forming — used closed"
-            }
-            conflictReason = conflictReason?.let { "$it • $formingNote" } ?: formingNote
-        }
-
         val clampedConfidence = if (finalDirection == SignalDirection.WAIT) {
-            conf.coerceIn(38, 49)
+            0
         } else {
             conf.coerceIn(50, MAX_CONFIDENCE)
         }
@@ -898,8 +869,8 @@ object CandlePatternEngine {
         isNearSupport: Boolean,
     ): String? {
         return when {
-            direction == SignalDirection.CALL && isNearResistance -> "Near resistance - pullback may come"
-            direction == SignalDirection.PUT && isNearSupport -> "Near support - pullback may come"
+            direction == SignalDirection.CALL && isNearResistance -> SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN
+            direction == SignalDirection.PUT && isNearSupport -> SignalRuleGate.MSG_SUPPORT_PULLBACK_BN
             else -> null
         }
     }

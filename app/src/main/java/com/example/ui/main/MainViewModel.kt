@@ -8,8 +8,11 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import com.example.data.BubbleStateHolder
+import com.example.data.PairWinRateStat
 import com.example.data.ScreenCaptureStore
 import com.example.data.ScreenConsentStatus
+import com.example.data.SignalHistoryEntry
+import com.example.data.SignalOutcomeMark
 import com.example.model.CandleTimeframe
 import com.example.model.SignalResult
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +40,8 @@ class MainViewModel : ViewModel() {
     val openRouterMaskedKey: StateFlow<String?> = BubbleStateHolder.openRouterMaskedKey
     val openRouterStatusText: StateFlow<String> = BubbleStateHolder.openRouterStatusText
     val lastSignal: StateFlow<SignalResult?> = BubbleStateHolder.lastSignal
+    val historyEntries: StateFlow<List<SignalHistoryEntry>> = BubbleStateHolder.historyEntries
+    val pairWinRates: StateFlow<List<PairWinRateStat>> = BubbleStateHolder.pairWinRates
     val screenConsentStatus: StateFlow<ScreenConsentStatus> = ScreenCaptureStore.consentStatus
 
     private val _permissions = MutableStateFlow(PermissionUiState())
@@ -80,6 +85,10 @@ class MainViewModel : ViewModel() {
 
     fun clearOpenRouterApiKey(context: Context) {
         BubbleStateHolder.clearOpenRouterApiKey(context)
+    }
+
+    fun markHistoryOutcome(context: Context, entryId: String, outcome: SignalOutcomeMark) {
+        BubbleStateHolder.markHistoryOutcome(context, entryId, outcome)
     }
 
     fun refreshPermissions(context: Context) {

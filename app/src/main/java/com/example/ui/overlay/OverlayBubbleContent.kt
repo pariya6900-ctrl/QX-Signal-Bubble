@@ -1282,7 +1282,7 @@ private fun OverlayResultView(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = if (signal.source != AnalysisSource.UNAVAILABLE) {
+                        text = if (signal.source != AnalysisSource.UNAVAILABLE && signal.confidencePercent > 0) {
                             "${signal.confidencePercent}%"
                         } else {
                             "--%"
@@ -1408,8 +1408,26 @@ private fun OverlayResultView(
             )
         }
 
-        // Decision reasons / Failed reasons
+        // Decision reasons / Failed reasons + compact v1.9 ordered Bengali checks
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (signal.checkReasonsBn.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("bengali_check_reasons_list"),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    signal.checkReasonsBn.forEach { lineBn ->
+                        val isUnavailable = lineBn.contains("দেখা যাচ্ছে না")
+                        Text(
+                            text = lineBn,
+                            fontSize = 10.sp,
+                            lineHeight = 13.sp,
+                            color = if (isUnavailable) QxTextMuted else QxTextPrimary,
+                        )
+                    }
+                }
+            }
             if (signal.direction == SignalDirection.WAIT) {
                 Text(
                     text = "GATE CHECKS FAILED",

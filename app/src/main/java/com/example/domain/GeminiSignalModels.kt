@@ -1,5 +1,9 @@
 package com.example.domain
 
+import com.example.model.AnalysisSource
+import com.example.model.CheckId
+import com.example.model.CheckVote
+import com.example.model.SignalCheckResult
 import com.example.model.SignalDirection
 import com.example.model.SignalResult
 import kotlinx.coroutines.CancellationException
@@ -17,6 +21,13 @@ data class GeminiOpinion(
     val pullbackWarning: Boolean,
     val periodKey: String? = null,
     val receivedAtMillis: Long = 0L,
+    val chartClear: Boolean = true,
+    val candleCount: Int? = null,
+    val nearResistance: Boolean = false,
+    val nearSupport: Boolean = false,
+    val indicatorVisible: Boolean = false,
+    val hasStructuredChecks: Boolean = false,
+    val checks: List<SignalCheckResult> = emptyList(),
 )
 
 sealed interface GeminiCallResult {
@@ -35,14 +46,15 @@ sealed interface GeminiCallResult {
 }
 
 /**
- * Pure Kotlin parser for Gemini's strict JSON opinion response.
+ * Pure Kotlin parser for Gemini / OpenRouter strict JSON opinion response.
  * Tolerates markdown code fences and surrounding prose, clamps confidence to 0..85,
- * and rejects invalid directions or malformed payloads safely without throwing.
+ * parses v1.9 structured Bengali checks, and rejects malformed payloads without throwing.
  */
 object GeminiJsonParser {
     const val MIN_CONFIDENCE = 0
     const val MAX_CONFIDENCE = 85
     private const val MAX_REASON_LENGTH = 64
+    private const val MAX_CHECK_REASON_BN_LENGTH = 96
 
     fun parseOpinion(
         rawText: String,
@@ -66,8 +78,68 @@ object GeminiJsonParser {
         val confidence = confDouble.roundToInt().coerceIn(MIN_CONFIDENCE, MAX_CONFIDENCE)
 
         val reasonClean = sanitizeReason(fields["reason"].orEmpty())
-        val pullbackRaw = fields["pullback_warning"]?.trim()?.lowercase()
-        val pullbackWarning = pullbackRaw == "true"
+        val pullbackWarning = parseBool(fields["pullback_warning"], defaultValue = false)
+        val chartClear = parseBool(fields["chart_clear"], defaultValue = true)
+        val nearResistance = parseBool(fields["near_resistance"], defaultValue = false)
+        val nearSupport = parseBool(fields["near_support"], defaultValue = false)
+        val candleCount = parseNullableNonNegInt(fields["candle_count"])
+
+        val hasStructuredChecks = fields.containsKey("trend_vote") ||
+            fields.containsKey("sr_vote") ||
+            fields.containsKey("pattern_vote") ||
+            fields.containsKey("trend_reason_bn") ||
+            fields.containsKey("sr_reason_bn") ||
+            fields.containsKey("pattern_reason_bn")
+
+        val indicatorVisibleRaw = parseBool(fields["indicator_visible"], defaultValue = false)
+        val indicatorReasonRaw = sanitizeCheckReasonBn(fields["indicator_reason_bn"].orEmpty())
+        val indicatorVoteRaw = parseVote(fields["indicator_vote"], defaultVote = CheckVote.UNAVAILABLE)
+        val indicatorUsable = indicatorVisibleRaw &&
+            indicatorReasonRaw.isNotEmpty() &&
+            indicatorReasonRaw != SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN &&
+            indicatorVoteRaw != CheckVote.UNAVAILABLE
+
+        val checks = if (hasStructuredChecks || fields.containsKey("indicator_visible")) {
+            listOf(
+                SignalCheckResult(
+                    id = CheckId.TREND,
+                    vote = parseVote(fields["trend_vote"], CheckVote.UNAVAILABLE),
+                    strongDisagree = parseBool(fields["trend_strong_disagree"], false),
+                    reasonBn = sanitizeCheckReasonBn(fields["trend_reason_bn"].orEmpty())
+                        .ifEmpty { SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN },
+                ),
+                SignalCheckResult(
+                    id = CheckId.SUPPORT_RESISTANCE,
+                    vote = parseVote(fields["sr_vote"], CheckVote.UNAVAILABLE),
+                    strongDisagree = parseBool(fields["sr_strong_disagree"], false),
+                    reasonBn = sanitizeCheckReasonBn(fields["sr_reason_bn"].orEmpty())
+                        .ifEmpty { SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN },
+                ),
+                SignalCheckResult(
+                    id = CheckId.PATTERN_3_CANDLE,
+                    vote = parseVote(fields["pattern_vote"], CheckVote.UNAVAILABLE),
+                    strongDisagree = parseBool(fields["pattern_strong_disagree"], false),
+                    reasonBn = sanitizeCheckReasonBn(fields["pattern_reason_bn"].orEmpty())
+                        .ifEmpty { SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN },
+                ),
+                SignalCheckResult(
+                    id = CheckId.INDICATORS,
+                    vote = if (indicatorUsable) indicatorVoteRaw else CheckVote.UNAVAILABLE,
+                    strongDisagree = if (indicatorUsable) {
+                        parseBool(fields["indicator_strong_disagree"], false)
+                    } else {
+                        false
+                    },
+                    reasonBn = if (indicatorUsable) {
+                        indicatorReasonRaw
+                    } else {
+                        SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN
+                    },
+                ),
+            )
+        } else {
+            emptyList()
+        }
 
         return GeminiOpinion(
             direction = direction,
@@ -76,7 +148,41 @@ object GeminiJsonParser {
             pullbackWarning = pullbackWarning,
             periodKey = periodKey,
             receivedAtMillis = receivedAtMillis,
+            chartClear = chartClear,
+            candleCount = candleCount,
+            nearResistance = nearResistance,
+            nearSupport = nearSupport,
+            indicatorVisible = indicatorUsable,
+            hasStructuredChecks = hasStructuredChecks,
+            checks = checks,
         )
+    }
+
+    private fun parseBool(raw: String?, defaultValue: Boolean): Boolean {
+        return when (raw?.trim()?.lowercase()) {
+            "true" -> true
+            "false" -> false
+            else -> defaultValue
+        }
+    }
+
+    private fun parseNullableNonNegInt(raw: String?): Int? {
+        val trimmed = raw?.trim()?.lowercase() ?: return null
+        if (trimmed.isEmpty() || trimmed == "null") return null
+        val parsed = trimmed.toDoubleOrNull() ?: return null
+        if (parsed.isNaN() || parsed.isInfinite()) return null
+        val intVal = parsed.roundToInt()
+        return intVal.takeIf { it >= 0 }
+    }
+
+    private fun parseVote(raw: String?, defaultVote: CheckVote): CheckVote {
+        return when (raw?.trim()?.uppercase()) {
+            "CALL", "UP" -> CheckVote.CALL
+            "PUT", "DOWN" -> CheckVote.PUT
+            "NEUTRAL", "WAIT", "FLAT", "MIXED" -> CheckVote.NEUTRAL
+            "UNAVAILABLE", "NONE", "N/A", "NULL" -> CheckVote.UNAVAILABLE
+            else -> defaultVote
+        }
     }
 
     internal fun extractJsonObject(rawText: String): String? {
@@ -170,6 +276,20 @@ object GeminiJsonParser {
                         'n' -> ' '
                         'r' -> ' '
                         't' -> ' '
+                        'u' -> {
+                            if (idx + 4 < input.length) {
+                                val hex = input.substring(idx + 1, idx + 5)
+                                val code = hex.toIntOrNull(16)
+                                if (code != null) {
+                                    idx += 4
+                                    code.toChar()
+                                } else {
+                                    'u'
+                                }
+                            } else {
+                                'u'
+                            }
+                        }
                         else -> ch
                     },
                 )
@@ -198,16 +318,31 @@ object GeminiJsonParser {
             cleaned
         }
     }
+
+    private fun sanitizeCheckReasonBn(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[\\r\\n\\t]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isEmpty() || cleaned.equals("null", ignoreCase = true)) return ""
+        return if (cleaned.length > MAX_CHECK_REASON_BN_LENGTH) {
+            cleaned.take(MAX_CHECK_REASON_BN_LENGTH).trimEnd()
+        } else {
+            cleaned
+        }
+    }
 }
 
 /**
- * Combines the on-device local signal with an optional Gemini opinion for the same candle.
- * Rules:
- * - No Gemini opinion or Gemini says WAIT: keep local direction & confidence (attach pullback warning if flagged).
- * - Agree (same CALL/PUT): boost confidence modestly (cap 85) and use Gemini's short reason.
- * - Disagree: lower confidence and keep local direction unless Gemini confidence is >= 25 points higher,
- *   in which case follow Gemini.
- * - Always preserve/add pullback warning when Gemini flags pullback_warning = true.
+ * Combines the on-device local signal with an optional Gemini / OpenRouter opinion
+ * while strictly enforcing ALL v1.9 rules in Kotlin regardless of AI output:
+ *
+ * 1. Unclear chart (local or AI) -> WAIT with Bengali message.
+ * 2. Fewer than 30 visible closed candles (local or AI) -> WAIT asking for 30 candles in Bengali.
+ * 3. Exact 4-check order: TREND, SUPPORT_RESISTANCE, PATTERN_3_CANDLE, INDICATORS.
+ * 4. Check (d) INDICATORS uses AI reading ONLY when visibly readable; else 'দেখা যাচ্ছে না'.
+ * 5. CALL just below resistance or PUT just above support -> WAIT + Bengali pullback warning.
+ * 6. CALL/PUT ONLY when >= 3 checks agree AND zero checks strongly disagree; else WAIT.
  */
 object GeminiSignalCombiner {
     const val AGREE_BOOST_POINTS = 6
@@ -215,7 +350,7 @@ object GeminiSignalCombiner {
     const val OVERRIDE_CONFIDENCE_DIFF = 25
     const val MIN_DIRECTIONAL_CONF = 50
     const val MAX_CONF = 85
-    const val GEMINI_PULLBACK_WARNING = "Pullback warning (Gemini)"
+    const val GEMINI_PULLBACK_WARNING = "Pullback হতে পারে — সতর্ক থাকুন"
 
     fun combine(
         localSignal: SignalResult,
@@ -223,69 +358,265 @@ object GeminiSignalCombiner {
     ): SignalResult {
         if (geminiOpinion == null) return localSignal
 
+        // If local image is unclear or explicitly has <30 closed candles, NEVER let AI override it.
+        if (!localSignal.isChartClear) {
+            return localSignal.copy(
+                direction = SignalDirection.WAIT,
+                confidencePercent = 0,
+                failedReasons = listOf(SignalRuleGate.MSG_UNCLEAR_CHART_BN),
+                shortReason = "chart unclear",
+            )
+        }
+        if (localSignal.source == AnalysisSource.SCREEN_ANALYSIS &&
+            localSignal.visibleClosedCandleCount != null &&
+            localSignal.visibleClosedCandleCount < SignalRuleGate.MIN_CLOSED_CANDLES
+        ) {
+            return localSignal.copy(
+                direction = SignalDirection.WAIT,
+                confidencePercent = 0,
+                shortReason = "show 30+ candles",
+            )
+        }
+
+        // If AI says chart is unclear -> force WAIT
+        if (!geminiOpinion.chartClear) {
+            val checks = if (geminiOpinion.checks.isNotEmpty()) {
+                SignalRuleGate.normalizeOrderedChecks(geminiOpinion.checks)
+            } else {
+                SignalRuleGate.normalizeOrderedChecks(localSignal.checkResults)
+            }
+            return localSignal.copy(
+                direction = SignalDirection.WAIT,
+                confidencePercent = 0,
+                reasons = emptyList(),
+                failedReasons = listOf(SignalRuleGate.MSG_UNCLEAR_CHART_BN),
+                shortReason = "chart unclear",
+                isChartClear = false,
+                checkResults = checks,
+                checkReasonsBn = checks.map { it.formatLineBn() },
+            )
+        }
+
+        // If AI reports <30 closed candles -> force WAIT with Bengali prompt
+        if (geminiOpinion.candleCount != null &&
+            geminiOpinion.candleCount < SignalRuleGate.MIN_CLOSED_CANDLES
+        ) {
+            val countBn = SignalRuleGate.toBengaliDigits(geminiOpinion.candleCount)
+            val msg = "${SignalRuleGate.MSG_NEED_30_CANDLES_BN} (পাওয়া গেছে: ${countBn}টি)"
+            val checks = if (geminiOpinion.checks.isNotEmpty()) {
+                SignalRuleGate.normalizeOrderedChecks(geminiOpinion.checks)
+            } else {
+                SignalRuleGate.normalizeOrderedChecks(localSignal.checkResults)
+            }
+            return localSignal.copy(
+                direction = SignalDirection.WAIT,
+                confidencePercent = 0,
+                reasons = emptyList(),
+                failedReasons = listOf(msg),
+                shortReason = "show 30+ candles",
+                visibleClosedCandleCount = geminiOpinion.candleCount,
+                checkResults = checks,
+                checkReasonsBn = checks.map { it.formatLineBn() },
+            )
+        }
+
+        val mergedChecks = mergeChecks(localSignal.checkResults, geminiOpinion)
+        val mergedNearResistance = localSignal.nearResistance || geminiOpinion.nearResistance
+        val mergedNearSupport = localSignal.nearSupport || geminiOpinion.nearSupport
         val mergedWarning = mergePullbackWarning(
             existingWarning = localSignal.proximityWarning,
             geminiFlagged = geminiOpinion.pullbackWarning,
+            nearResistance = mergedNearResistance,
+            nearSupport = mergedNearSupport,
         )
 
-        // Gemini says WAIT: fall back to local signal only (still surface pullback warning if flagged)
-        if (geminiOpinion.direction == SignalDirection.WAIT) {
-            return if (mergedWarning != localSignal.proximityWarning) {
-                localSignal.copy(proximityWarning = mergedWarning)
-            } else {
-                localSignal
-            }
+        val effectiveCandleCount = localSignal.visibleClosedCandleCount ?: geminiOpinion.candleCount
+
+        // Choose candidate direction & raw confidence before running strict v1.9 gate
+        val (proposedDir, proposedConf, baseReasons, baseFailed, baseShortReason) =
+            resolveCandidate(localSignal, geminiOpinion, mergedChecks)
+
+        val gate = SignalRuleGate.evaluate(
+            visibleClosedCandles = effectiveCandleCount,
+            isChartClear = true,
+            nearResistance = mergedNearResistance,
+            nearSupport = mergedNearSupport,
+            checks = mergedChecks,
+            proposedDirection = proposedDir,
+            proposedConfidence = proposedConf,
+            existingPullbackWarningBn = mergedWarning,
+        )
+
+        val finalReasons = if (gate.direction != SignalDirection.WAIT) {
+            baseReasons.take(3)
+        } else {
+            emptyList()
+        }
+        val finalFailed = if (gate.direction == SignalDirection.WAIT) {
+            listOfNotNull(gate.blockedReasonBn)
+                .ifEmpty { baseFailed.ifEmpty { listOf(SignalRuleGate.MSG_NOT_ENOUGH_AGREE_BN) } }
+                .take(2)
+        } else {
+            baseFailed.take(2)
+        }
+        val finalShortReason = if (gate.direction == SignalDirection.WAIT) {
+            gate.shortReason
+        } else {
+            baseShortReason.ifBlank { gate.shortReason }
         }
 
+        return localSignal.copy(
+            direction = gate.direction,
+            confidencePercent = gate.confidencePercent,
+            shortReason = finalShortReason,
+            reasons = finalReasons,
+            failedReasons = finalFailed,
+            proximityWarning = gate.proximityWarningBn,
+            checkResults = gate.orderedChecks,
+            checkReasonsBn = gate.checkReasonsBn,
+            visibleClosedCandleCount = effectiveCandleCount,
+            isChartClear = true,
+            nearResistance = mergedNearResistance,
+            nearSupport = mergedNearSupport,
+        )
+    }
+
+    private fun mergeChecks(
+        localChecks: List<SignalCheckResult>,
+        opinion: GeminiOpinion,
+    ): List<SignalCheckResult> {
+        val localById = localChecks.associateBy { it.id }
+        val aiById = opinion.checks.associateBy { it.id }
+
+        return SignalRuleGate.CHECK_ORDER.map { id ->
+            val local = localById[id]
+            val ai = aiById[id]
+            when (id) {
+                CheckId.INDICATORS -> {
+                    // Check (d) uses AI ONLY when visibly readable on chart image; never invent/compute.
+                    if (opinion.indicatorVisible &&
+                        ai != null &&
+                        ai.vote != CheckVote.UNAVAILABLE &&
+                        ai.reasonBn.isNotBlank() &&
+                        ai.reasonBn.trim() != SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN
+                    ) {
+                        ai
+                    } else {
+                        SignalCheckResult(
+                            id = CheckId.INDICATORS,
+                            vote = CheckVote.UNAVAILABLE,
+                            strongDisagree = false,
+                            reasonBn = SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN,
+                        )
+                    }
+                }
+                else -> {
+                    when {
+                        opinion.hasStructuredChecks && ai != null && ai.vote != CheckVote.UNAVAILABLE -> {
+                            val combinedStrongDisagree = ai.strongDisagree || (local?.strongDisagree == true)
+                            ai.copy(strongDisagree = combinedStrongDisagree)
+                        }
+                        local != null -> local
+                        ai != null -> ai
+                        else -> SignalCheckResult(
+                            id = id,
+                            vote = CheckVote.UNAVAILABLE,
+                            strongDisagree = false,
+                            reasonBn = SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private data class CandidateBundle(
+        val direction: SignalDirection,
+        val confidence: Int,
+        val reasons: List<String>,
+        val failedReasons: List<String>,
+        val shortReason: String,
+    )
+
+    private fun resolveCandidate(
+        localSignal: SignalResult,
+        opinion: GeminiOpinion,
+        mergedChecks: List<SignalCheckResult>,
+    ): CandidateBundle {
         val reasons = localSignal.reasons.toMutableList()
         val failedReasons = localSignal.failedReasons.toMutableList()
 
+        if (opinion.direction == SignalDirection.WAIT) {
+            return CandidateBundle(
+                direction = localSignal.direction,
+                confidence = localSignal.confidencePercent,
+                reasons = reasons,
+                failedReasons = failedReasons,
+                shortReason = localSignal.shortReason.orEmpty(),
+            )
+        }
+
+        val callVotes = mergedChecks.count { it.vote == CheckVote.CALL }
+        val putVotes = mergedChecks.count { it.vote == CheckVote.PUT }
+
         return when {
-            // Agreement on CALL or PUT
-            localSignal.direction == geminiOpinion.direction -> {
-                val avg = (localSignal.confidencePercent + geminiOpinion.confidencePercent) / 2
+            localSignal.direction == opinion.direction -> {
+                val avg = (localSignal.confidencePercent + opinion.confidencePercent) / 2
                 val boosted = max(
                     localSignal.confidencePercent + AGREE_BOOST_POINTS,
                     avg + AGREE_BOOST_POINTS,
                 ).coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
-                reasons.add(0, "Gemini agrees: ${geminiOpinion.reason}")
-                localSignal.copy(
-                    confidencePercent = boosted,
-                    shortReason = geminiOpinion.reason,
-                    reasons = reasons.take(3),
-                    proximityWarning = mergedWarning,
+                reasons.add(0, "AI agrees: ${opinion.reason}")
+                CandidateBundle(
+                    direction = opinion.direction,
+                    confidence = boosted,
+                    reasons = reasons,
+                    failedReasons = failedReasons,
+                    shortReason = opinion.reason,
                 )
             }
-
-            // Disagreement (CALL vs PUT, or local WAIT vs Gemini CALL/PUT)
+            opinion.hasStructuredChecks &&
+                ((opinion.direction == SignalDirection.CALL && callVotes >= SignalRuleGate.MIN_AGREEING_CHECKS) ||
+                    (opinion.direction == SignalDirection.PUT && putVotes >= SignalRuleGate.MIN_AGREEING_CHECKS)) -> {
+                val conf = opinion.confidencePercent.coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
+                reasons.add(0, "AI structured checks: ${opinion.reason}")
+                CandidateBundle(
+                    direction = opinion.direction,
+                    confidence = conf,
+                    reasons = reasons,
+                    failedReasons = failedReasons,
+                    shortReason = opinion.reason,
+                )
+            }
             else -> {
-                val diff = geminiOpinion.confidencePercent - localSignal.confidencePercent
+                val diff = opinion.confidencePercent - localSignal.confidencePercent
                 if (diff >= OVERRIDE_CONFIDENCE_DIFF) {
-                    val overrideConf = geminiOpinion.confidencePercent.coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
-                    reasons.add(0, "Gemini override: ${geminiOpinion.reason}")
-                    localSignal.copy(
-                        direction = geminiOpinion.direction,
-                        confidencePercent = overrideConf,
-                        shortReason = geminiOpinion.reason,
-                        reasons = reasons.take(3),
-                        failedReasons = failedReasons.take(2),
-                        proximityWarning = mergedWarning,
+                    val overrideConf = opinion.confidencePercent.coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
+                    reasons.add(0, "AI override: ${opinion.reason}")
+                    CandidateBundle(
+                        direction = opinion.direction,
+                        confidence = overrideConf,
+                        reasons = reasons,
+                        failedReasons = failedReasons,
+                        shortReason = opinion.reason,
                     )
                 } else {
                     val loweredConf = if (localSignal.direction == SignalDirection.WAIT) {
-                        localSignal.confidencePercent
+                        0
                     } else {
                         (localSignal.confidencePercent - DISAGREE_PENALTY_POINTS)
                             .coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
                     }
                     failedReasons.add(
                         0,
-                        "Gemini sees ${geminiOpinion.direction.name} ${geminiOpinion.confidencePercent}%",
+                        "AI sees ${opinion.direction.name} ${opinion.confidencePercent}%",
                     )
-                    localSignal.copy(
-                        confidencePercent = loweredConf,
-                        failedReasons = failedReasons.take(2),
-                        proximityWarning = mergedWarning,
+                    CandidateBundle(
+                        direction = localSignal.direction,
+                        confidence = loweredConf,
+                        reasons = reasons,
+                        failedReasons = failedReasons,
+                        shortReason = localSignal.shortReason.orEmpty(),
                     )
                 }
             }
@@ -295,13 +626,20 @@ object GeminiSignalCombiner {
     private fun mergePullbackWarning(
         existingWarning: String?,
         geminiFlagged: Boolean,
+        nearResistance: Boolean,
+        nearSupport: Boolean,
     ): String? {
-        if (!geminiFlagged) return existingWarning
-        if (existingWarning.isNullOrBlank()) return GEMINI_PULLBACK_WARNING
-        return if (existingWarning.contains("pullback", ignoreCase = true)) {
-            existingWarning
-        } else {
-            "$existingWarning • $GEMINI_PULLBACK_WARNING"
+        if (!existingWarning.isNullOrBlank()) {
+            if (!geminiFlagged || existingWarning.contains("pullback", ignoreCase = true)) {
+                return existingWarning
+            }
+            return "$existingWarning • $GEMINI_PULLBACK_WARNING"
+        }
+        return when {
+            nearResistance -> SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN
+            nearSupport -> SignalRuleGate.MSG_SUPPORT_PULLBACK_BN
+            geminiFlagged -> GEMINI_PULLBACK_WARNING
+            else -> null
         }
     }
 }
@@ -353,11 +691,6 @@ object AiProviderStatusFormatter {
         return "${COMBINED_PREFIX}Gemini ${compactReason(reason)}"
     }
 
-    /**
-     * Returns true ONLY when the AI status string represents a failure/warning.
-     * Success strings like `"AI: gemini-3.5-flash-lite • 4s"` return false so the UI
-     * renders them as healthy cyan rather than amber warning.
-     */
     fun isWarningStatusText(rawStatusText: String): Boolean {
         val lower = rawStatusText.trim().lowercase()
         if (lower.isEmpty() || lower == "off" || lower == "ready" || lower == "checking...") {
@@ -461,7 +794,6 @@ suspend fun raceAiProviders(
         true
     }
 
-    // Immediately cancel whichever provider job(s) are still running.
     jobs.forEach { (_, job) ->
         if (job.isActive) job.cancel()
     }

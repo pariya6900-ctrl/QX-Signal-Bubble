@@ -397,7 +397,7 @@ class GeminiVisionClient(
         const val DEFAULT_TOTAL_DEADLINE_MS = 20_000L
         const val MAX_MODEL_ATTEMPTS = 3
         const val MIN_FALLBACK_REMAINING_MS = 1_500L
-        const val MAX_OUTPUT_TOKENS = 120
+        const val MAX_OUTPUT_TOKENS = 420
         const val TEMPERATURE = 0.1
 
         // Preserve candles, top pair header, right price axis, and bottom RSI/MACD panel
@@ -410,12 +410,20 @@ class GeminiVisionClient(
 
         internal fun buildPrompt(timeframe: CandleTimeframe): String {
             return """
-                Analyze only the visible Quotex ${timeframe.expiryLabel} candlestick chart in this screenshot.
-                Evaluate: trend, nearby support/resistance zones, recent candle patterns, and current candle momentum.
-                Indicators: If any RSI, MACD, or EMA indicator lines/values are visible on the screenshot, read them and factor them into direction, confidence, and reason; if none are visible, ignore indicators.
-                Policy: Prefer CALL or PUT with honest lower confidence when mixed. Use WAIT only when the chart is truly choppy/unclear or directly against strong support/resistance without a clear breakout/breakdown. Set pullback_warning to true if near strong resistance/support or showing rejection wicks.
-                Reply with STRICT JSON only, no extra text:
-                {"direction":"CALL"|"PUT"|"WAIT","confidence":0-85,"reason":"very short 2-5 word reason","pullback_warning":true|false}
+                Analyze ONLY the visible Quotex ${timeframe.expiryLabel} candlestick chart in this screenshot.
+                STRICT RULES:
+                1. ALWAYS ignore the rightmost live, unclosed (still-forming) candle. Base every check ONLY on closed candles.
+                2. Count visible CLOSED candles carefully (do NOT guess or invent). If fewer than 30 closed candles are visible, set direction="WAIT" and reason="show 30+ candles".
+                3. If the image/chart is blurry, cropped, unclear, or candles/levels cannot be read reliably, set chart_clear=false and direction="WAIT".
+                4. NEVER invent prices, indicator values, candle counts, S/R levels, or pair names.
+                5. Evaluate checks in this EXACT order with short Bengali reasons:
+                   (a) Trend (uptrend/downtrend/sideways)
+                   (b) Support/Resistance (nearby levels, rejection, bounce). NEVER give CALL just below resistance (near_resistance=true) and NEVER give PUT just above support (near_support=true); set pullback_warning=true.
+                   (c) Last 3 closed-candle patterns (wicks, bodies, engulfing, pin bar/hammer, shooting star, doji, marubozu, rejection wicks).
+                   (d) RSI/EMA/MACD ONLY if visibly readable on the screenshot. If NOT visible, set indicator_visible=false, indicator_vote="UNAVAILABLE", indicator_reason_bn="দেখা যাচ্ছে না".
+                6. Answer CALL or PUT ONLY when at least 3 checks agree on that direction AND no check strongly disagrees. Otherwise answer WAIT.
+                Reply with STRICT JSON only, no markdown or extra text:
+                {"direction":"CALL"|"PUT"|"WAIT","confidence":0-85,"chart_clear":true|false,"candle_count":int,"near_resistance":true|false,"near_support":true|false,"pullback_warning":true|false,"reason":"short 2-5 word reason","trend_vote":"CALL"|"PUT"|"NEUTRAL","trend_strong_disagree":true|false,"trend_reason_bn":"সংক্ষিপ্ত বাংলা কারণ","sr_vote":"CALL"|"PUT"|"NEUTRAL","sr_strong_disagree":true|false,"sr_reason_bn":"সংক্ষিপ্ত বাংলা কারণ","pattern_vote":"CALL"|"PUT"|"NEUTRAL","pattern_strong_disagree":true|false,"pattern_reason_bn":"সংক্ষিপ্ত বাংলা কারণ","indicator_visible":true|false,"indicator_vote":"CALL"|"PUT"|"NEUTRAL"|"UNAVAILABLE","indicator_strong_disagree":true|false,"indicator_reason_bn":"দেখা যাচ্ছে না"}
             """.trimIndent()
         }
 
