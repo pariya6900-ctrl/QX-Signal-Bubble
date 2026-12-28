@@ -1326,8 +1326,18 @@ private fun OverlayResultView(
             )
         }
 
-        // Decision reasons / Failed reasons + compact v1.9 ordered Bengali checks
+        // Decision reasons / Failed reasons + compact ordered Bengali checks
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            signal.gateSummaryBn?.takeIf { it.isNotBlank() }?.let { summaryBn ->
+                Text(
+                    text = summaryBn,
+                    fontSize = 10.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = QxCyan,
+                    modifier = Modifier.testTag("gate_count_summary_bn"),
+                )
+            }
             if (signal.checkReasonsBn.isNotEmpty()) {
                 Column(
                     modifier = Modifier

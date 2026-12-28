@@ -1,7 +1,9 @@
 package com.example.domain
 
 import android.graphics.Bitmap
+import com.example.data.SignalHistoryMath
 import com.example.model.AnalysisSource
+import com.example.model.CandleTimeframe
 import com.example.model.CheckId
 import com.example.model.CheckVote
 import com.example.model.SignalCheckResult
@@ -63,6 +65,7 @@ object ScreenChartAnalyzer {
         hasRoundNumberLevel: Boolean = false,
         nowMillis: Long = System.currentTimeMillis(),
         indicatorSnapshot: LiveIndicatorSnapshot? = null,
+        timeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
     ): ScreenChartOutcome {
         val w = bitmap.width
         val h = bitmap.height
@@ -102,6 +105,7 @@ object ScreenChartAnalyzer {
             hasRoundNumberLevel = hasRoundNumberLevel,
             nowMillis = nowMillis,
             indicatorSnapshot = indicatorSnapshot,
+            timeframe = timeframe,
         )
     }
 
@@ -154,6 +158,7 @@ object ScreenChartAnalyzer {
         nowMillis: Long = System.currentTimeMillis(),
         @Suppress("UNUSED_PARAMETER") assumeLastCandleForming: Boolean = true,
         indicatorSnapshot: LiveIndicatorSnapshot? = null,
+        timeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
     ): ScreenChartOutcome {
         if (pixels.size < cropW * cropH || cropW < 20 || cropH < 20) {
             return ScreenChartOutcome.Success(
@@ -266,6 +271,7 @@ object ScreenChartAnalyzer {
                     checkResults = gate.orderedChecks,
                     visibleClosedCandleCount = closedCount,
                     isChartClear = true,
+                    gateSummaryBn = gate.summaryBn,
                 ),
             )
         }
@@ -291,6 +297,25 @@ object ScreenChartAnalyzer {
         )
         val patternMatch = CandlePatternEngine.matchPatterns(patternContext)
 
+        val usableOcrSnapshot = usableIndicatorSnapshot(indicatorSnapshot, detectedPairLabel)
+        val localSnapshot = buildLocalCandleIndicatorSnapshot(
+            closedAll = closedAll,
+            detectedPairLabel = detectedPairLabel,
+            timeframe = timeframe,
+        )
+        val ocrHasFull = usableOcrSnapshot != null &&
+            usableOcrSnapshot.ema9 != null &&
+            usableOcrSnapshot.ema21 != null &&
+            usableOcrSnapshot.rsi14 != null
+        val effectiveSnapshot = if (ocrHasFull) {
+            usableOcrSnapshot.copy(
+                macd = usableOcrSnapshot.macd ?: localSnapshot?.macd,
+            )
+        } else {
+            localSnapshot ?: usableOcrSnapshot
+        }
+        val indicatorsFromExtractedCandles = !ocrHasFull && localSnapshot != null
+
         val signal = buildStrictClosedSignal(
             detectedPairLabel = detectedPairLabel,
             closedWindow = closedWindow,
@@ -303,10 +328,62 @@ object ScreenChartAnalyzer {
             nearResistance = nearResistance,
             nearSupport = nearSupport,
             patternMatch = patternMatch,
-            indicatorSnapshot = usableIndicatorSnapshot(indicatorSnapshot, detectedPairLabel),
+            indicatorSnapshot = effectiveSnapshot,
+            indicatorsFromExtractedCandles = indicatorsFromExtractedCandles,
             nowMillis = nowMillis,
         )
         return ScreenChartOutcome.Success(signal)
+    }
+
+    /**
+     * Builds an honest relative close-price series from extracted closed-candle pixels.
+     * In screen coordinates smaller Y = higher price, so green closes at bodyTopY and red at bodyBottomY.
+     * Values are strictly positive relative heights (never invented quote prices) so EMA crossover,
+     * RSI(14), and MACD(12,26,9) histogram sign remain mathematically invariant.
+     */
+    fun extractRelativeCloseSeries(closedCandles: List<DetectedCandle>): List<Double> {
+        if (closedCandles.size < SignalRuleGate.MIN_CLOSED_CANDLES) return emptyList()
+        val window = closedCandles.takeLast(IndicatorEngine.MAX_CLOSES)
+        val minY = window.minOf { it.wickTopY }.toDouble()
+        val maxY = window.maxOf { it.wickBottomY }.toDouble()
+        val range = maxY - minY
+        if (!range.isFinite() || range < 3.0) return emptyList()
+
+        val closes = window.map { candle ->
+            val closeY = if (candle.color == CandleColor.GREEN) {
+                candle.bodyTopY.toDouble()
+            } else {
+                candle.bodyBottomY.toDouble()
+            }
+            (maxY - closeY + 1.0).coerceAtLeast(1.0)
+        }
+        if (closes.any { !it.isFinite() }) return emptyList()
+        val spread = closes.max() - closes.min()
+        if (spread < 1.0 || closes.distinct().size < 2) return emptyList()
+        return closes
+    }
+
+    fun buildLocalCandleIndicatorSnapshot(
+        closedAll: List<DetectedCandle>,
+        detectedPairLabel: String,
+        timeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
+    ): LiveIndicatorSnapshot? {
+        val closes = extractRelativeCloseSeries(closedAll)
+        if (closes.isEmpty()) return null
+        val ema9 = IndicatorEngine.computeEma(closes, IndicatorEngine.EMA_FAST_PERIOD)
+        val ema21 = IndicatorEngine.computeEma(closes, IndicatorEngine.EMA_SLOW_PERIOD)
+        val rsi14 = IndicatorEngine.computeRsi14(closes)
+        val macd = IndicatorEngine.computeMacd(closes)
+        val snapshot = LiveIndicatorSnapshot(
+            timeframe = timeframe,
+            pairLabel = detectedPairLabel,
+            closeCount = closes.size,
+            ema9 = ema9,
+            ema21 = ema21,
+            rsi14 = rsi14,
+            macd = macd,
+        )
+        return snapshot.takeIf { it.hasAnyIndicator }
     }
 
     private fun usableIndicatorSnapshot(
@@ -314,13 +391,11 @@ object ScreenChartAnalyzer {
         detectedPairLabel: String,
     ): LiveIndicatorSnapshot? {
         if (snapshot == null || !snapshot.hasAnyIndicator) return null
-        val snapPair = snapshot.pairLabel?.trim()?.takeIf {
-            it.isNotEmpty() && !it.startsWith("Unknown", ignoreCase = true)
-        }
-        val detPair = detectedPairLabel.trim().takeIf {
-            it.isNotEmpty() && !it.startsWith("Unknown", ignoreCase = true)
-        }
-        if (snapPair != null && detPair != null && !snapPair.equals(detPair, ignoreCase = true)) {
+        val snapBase = SignalHistoryMath.basePairKey(snapshot.pairLabel)
+            .takeUnless { it == SignalHistoryMath.UNKNOWN_PAIR }
+        val detBase = SignalHistoryMath.basePairKey(detectedPairLabel)
+            .takeUnless { it == SignalHistoryMath.UNKNOWN_PAIR }
+        if (snapBase != null && detBase != null && snapBase != detBase) {
             return null
         }
         return snapshot
@@ -507,6 +582,7 @@ object ScreenChartAnalyzer {
         nearSupport: Boolean,
         patternMatch: PatternMatchResult?,
         indicatorSnapshot: LiveIndicatorSnapshot? = null,
+        indicatorsFromExtractedCandles: Boolean = false,
         nowMillis: Long,
     ): SignalResult {
         val enterAt = SignalAnalyzer.nextMinuteOpenMillis(nowMillis)
@@ -593,7 +669,7 @@ object ScreenChartAnalyzer {
             )
         }
 
-        // Evaluate exact local 3-factor confluence (real EMA9/21, real RSI14, last closed candle >60% body ratio)
+        // Evaluate local confluence (EMA9/21, RSI14, MACD12/26/9, last closed candle >60% body ratio)
         val confluence = LocalConfluenceScorer.evaluate(
             ema9 = indicatorSnapshot?.ema9,
             ema21 = indicatorSnapshot?.ema21,
@@ -601,6 +677,9 @@ object ScreenChartAnalyzer {
             lastClosedIsGreen = lastClosed.color == ExtractedCandleColor.GREEN,
             lastClosedBodyHeightPx = lastClosed.bodyHeight,
             lastClosedTotalRangePx = lastClosed.totalHeight,
+            macd = indicatorSnapshot?.macd,
+            isFromExtractedCandles = indicatorsFromExtractedCandles,
+            closeCount = indicatorSnapshot?.closeCount ?: totalClosedCount,
         )
         val zoneSummary = if (confluence.hasFullIndicatorInputs) {
             "$baseZoneSummary • Score U${confluence.upScore}/D${confluence.downScore}"
@@ -615,7 +694,7 @@ object ScreenChartAnalyzer {
             lastCandleBodyCheck = confluence.lastCandleCheck,
         )
 
-        // Check (d): Real derived EMA9/21 & RSI14 from closed OCR prices only (else 'দেখা যাচ্ছে না')
+        // Check (d): Derived EMA9/21, RSI14, MACD(12,26,9) from closed OCR prices or extracted closed candles
         val indicatorCheck = confluence.indicatorCheck
 
         val orderedChecks = listOf(trendCheck, srCheck, patternCheck, indicatorCheck)
@@ -719,6 +798,7 @@ object ScreenChartAnalyzer {
             isChartClear = true,
             nearResistance = nearResistance,
             nearSupport = nearSupport,
+            gateSummaryBn = gate.summaryBn,
         )
     }
 
@@ -830,6 +910,7 @@ object ScreenChartAnalyzer {
             checkResults = gate.orderedChecks,
             visibleClosedCandleCount = null,
             isChartClear = false,
+            gateSummaryBn = gate.summaryBn,
         )
     }
 

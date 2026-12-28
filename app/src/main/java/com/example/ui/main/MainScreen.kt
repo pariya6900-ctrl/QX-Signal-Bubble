@@ -1011,6 +1011,16 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                 )
             }
 
+            signal.gateSummaryBn?.takeIf { it.isNotBlank() }?.let { summaryBn ->
+                Text(
+                    text = summaryBn,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = QxCyan,
+                )
+            }
+
             if (signal.checkReasonsBn.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     signal.checkReasonsBn.forEach { lineBn ->

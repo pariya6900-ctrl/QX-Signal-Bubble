@@ -53,6 +53,12 @@ data class LocalConfluenceResult(
     val bodyRatioPercent: Int?,
     val hasFullIndicatorInputs: Boolean,
     val indicatorCheck: SignalCheckResult,
+    val macdCheck: ConfluenceCheckDetail = ConfluenceCheckDetail(
+        name = "MACD 12/26/9",
+        vote = ConfluenceVote.UNAVAILABLE,
+        reasonBn = "MACD: ${SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN}",
+    ),
+    val isFromExtractedCandles: Boolean = false,
 )
 
 object LocalConfluenceScorer {
@@ -70,9 +76,13 @@ object LocalConfluenceScorer {
         lastClosedIsGreen: Boolean?,
         lastClosedBodyHeightPx: Int,
         lastClosedTotalRangePx: Int,
+        macd: MacdResult? = null,
+        isFromExtractedCandles: Boolean = false,
+        closeCount: Int? = null,
     ): LocalConfluenceResult {
-        val emaCheck = evaluateEma9vs21(ema9, ema21)
-        val rsiCheck = evaluateRsi14(rsi14)
+        val emaCheck = evaluateEma9vs21(ema9, ema21, closeCount)
+        val rsiCheck = evaluateRsi14(rsi14, closeCount)
+        val macdCheck = evaluateMacd(macd, closeCount)
         val bodyEval = evaluateLastClosedCandleBody(
             isGreen = lastClosedIsGreen,
             bodyHeightPx = lastClosedBodyHeightPx,
@@ -108,7 +118,13 @@ object LocalConfluenceScorer {
             else -> SignalDirection.WAIT
         }
 
-        val indicatorCheck = buildIndicatorCheckResult(emaCheck, rsiCheck)
+        val indicatorCheck = buildIndicatorCheckResult(
+            emaCheck = emaCheck,
+            rsiCheck = rsiCheck,
+            macdCheck = macdCheck,
+            isFromExtractedCandles = isFromExtractedCandles,
+            closeCount = closeCount,
+        )
 
         return LocalConfluenceResult(
             direction = direction,
@@ -120,15 +136,26 @@ object LocalConfluenceScorer {
             bodyRatioPercent = bodyPct,
             hasFullIndicatorInputs = hasFullIndicators,
             indicatorCheck = indicatorCheck,
+            macdCheck = macdCheck,
+            isFromExtractedCandles = isFromExtractedCandles,
         )
     }
 
-    fun evaluateEma9vs21(ema9: Double?, ema21: Double?): ConfluenceCheckDetail {
+    fun evaluateEma9vs21(
+        ema9: Double?,
+        ema21: Double?,
+        closeCount: Int? = null,
+    ): ConfluenceCheckDetail {
         if (ema9 == null || ema21 == null || !ema9.isFinite() || !ema21.isFinite()) {
+            val suffix = if (closeCount != null && closeCount < IndicatorEngine.EMA_SLOW_PERIOD) {
+                " (${SignalRuleGate.toBengaliDigits(closeCount)}/${SignalRuleGate.toBengaliDigits(IndicatorEngine.EMA_SLOW_PERIOD)})"
+            } else {
+                ""
+            }
             return ConfluenceCheckDetail(
                 name = "EMA 9/21",
                 vote = ConfluenceVote.UNAVAILABLE,
-                reasonBn = "EMA9/21: ${SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN}",
+                reasonBn = "EMA9/21: ${SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN}$suffix",
             )
         }
         val f9 = formatPriceValue(ema9)
@@ -152,12 +179,20 @@ object LocalConfluenceScorer {
         }
     }
 
-    fun evaluateRsi14(rsi14: Double?): ConfluenceCheckDetail {
+    fun evaluateRsi14(
+        rsi14: Double?,
+        closeCount: Int? = null,
+    ): ConfluenceCheckDetail {
         if (rsi14 == null || !rsi14.isFinite()) {
+            val suffix = if (closeCount != null && closeCount < IndicatorEngine.RSI_MIN_CLOSES) {
+                " (${SignalRuleGate.toBengaliDigits(closeCount)}/${SignalRuleGate.toBengaliDigits(IndicatorEngine.RSI_MIN_CLOSES)})"
+            } else {
+                ""
+            }
             return ConfluenceCheckDetail(
                 name = "RSI 14",
                 vote = ConfluenceVote.UNAVAILABLE,
-                reasonBn = "RSI14: ${SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN}",
+                reasonBn = "RSI14: ${SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN}$suffix",
             )
         }
         val rsiText = formatOneDecimal(rsi14)
@@ -225,31 +260,82 @@ object LocalConfluenceScorer {
         }
     }
 
+    fun evaluateMacd(
+        macd: MacdResult?,
+        closeCount: Int? = null,
+    ): ConfluenceCheckDetail {
+        if (macd == null || !macd.histogram.isFinite() || !macd.macd.isFinite() || !macd.signal.isFinite()) {
+            val suffix = if (closeCount != null && closeCount < IndicatorEngine.MACD_MIN_CLOSES) {
+                " (${SignalRuleGate.toBengaliDigits(closeCount)}/${SignalRuleGate.toBengaliDigits(IndicatorEngine.MACD_MIN_CLOSES)})"
+            } else {
+                ""
+            }
+            return ConfluenceCheckDetail(
+                name = "MACD 12/26/9",
+                vote = ConfluenceVote.UNAVAILABLE,
+                reasonBn = "MACD: ${SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN}$suffix",
+            )
+        }
+        val histText = formatSignedValue(macd.histogram)
+        return when {
+            macd.histogram > IndicatorEngine.FLAT_EPSILON -> ConfluenceCheckDetail(
+                name = "MACD 12/26/9",
+                vote = ConfluenceVote.UP,
+                reasonBn = "MACD hist $histText (>০) → UP",
+            )
+            macd.histogram < -IndicatorEngine.FLAT_EPSILON -> ConfluenceCheckDetail(
+                name = "MACD 12/26/9",
+                vote = ConfluenceVote.DOWN,
+                reasonBn = "MACD hist $histText (<০) → DOWN",
+            )
+            else -> ConfluenceCheckDetail(
+                name = "MACD 12/26/9",
+                vote = ConfluenceVote.NONE,
+                reasonBn = "MACD hist $histText (=০, সমান)",
+            )
+        }
+    }
+
     private fun buildIndicatorCheckResult(
         emaCheck: ConfluenceCheckDetail,
         rsiCheck: ConfluenceCheckDetail,
+        macdCheck: ConfluenceCheckDetail,
+        isFromExtractedCandles: Boolean,
+        closeCount: Int?,
     ): SignalCheckResult {
         val emaAvailable = emaCheck.vote != ConfluenceVote.UNAVAILABLE
         val rsiAvailable = rsiCheck.vote != ConfluenceVote.UNAVAILABLE
-        if (!emaAvailable && !rsiAvailable) {
+        val macdAvailable = macdCheck.vote != ConfluenceVote.UNAVAILABLE
+        if (!emaAvailable && !rsiAvailable && !macdAvailable) {
+            val countReason = if (closeCount != null && closeCount < SignalRuleGate.MIN_CLOSED_CANDLES) {
+                "২০টির কম বন্ধ ক্যান্ডেল (${SignalRuleGate.toBengaliDigits(closeCount)}টি) — ${SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN}"
+            } else {
+                SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN
+            }
             return SignalCheckResult(
                 id = CheckId.INDICATORS,
                 vote = CheckVote.UNAVAILABLE,
                 strongDisagree = false,
-                reasonBn = SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN,
+                reasonBn = countReason,
             )
         }
 
         val parts = buildList {
             if (emaAvailable) add(emaCheck.reasonBn)
             if (rsiAvailable) add(rsiCheck.reasonBn)
+            if (macdAvailable) add(macdCheck.reasonBn)
         }
-        val combinedReason = parts.joinToString(" • ")
+        val sourceTag = if (isFromExtractedCandles) {
+            val cnt = closeCount?.let { "${SignalRuleGate.toBengaliDigits(it)}টি বন্ধ ক্যান্ডেল থেকে " }.orEmpty()
+            " [${cnt}স্থানীয় হিসাব]"
+        } else {
+            ""
+        }
+        val combinedReason = parts.joinToString(" • ") + sourceTag
 
-        val emaDir = emaCheck.vote
-        val rsiDir = rsiCheck.vote
-        val upVotes = listOf(emaDir, rsiDir).count { it == ConfluenceVote.UP }
-        val downVotes = listOf(emaDir, rsiDir).count { it == ConfluenceVote.DOWN }
+        val allVotes = listOf(emaCheck.vote, rsiCheck.vote, macdCheck.vote)
+        val upVotes = allVotes.count { it == ConfluenceVote.UP }
+        val downVotes = allVotes.count { it == ConfluenceVote.DOWN }
 
         return when {
             upVotes > 0 && downVotes > 0 -> SignalCheckResult(
@@ -258,13 +344,13 @@ object LocalConfluenceScorer {
                 strongDisagree = false,
                 reasonBn = "$combinedReason (মিশ্র)",
             )
-            upVotes == 2 -> SignalCheckResult(
+            upVotes >= 2 -> SignalCheckResult(
                 id = CheckId.INDICATORS,
                 vote = CheckVote.CALL,
                 strongDisagree = true,
                 reasonBn = combinedReason,
             )
-            downVotes == 2 -> SignalCheckResult(
+            downVotes >= 2 -> SignalCheckResult(
                 id = CheckId.INDICATORS,
                 vote = CheckVote.PUT,
                 strongDisagree = true,
@@ -313,5 +399,14 @@ object LocalConfluenceScorer {
         val whole = mag / scale
         val frac = (mag % scale).toString().padStart(decimals, '0')
         return "$sign$whole.$frac"
+    }
+
+    private fun formatSignedValue(value: Double): String {
+        val formatted = formatPriceValue(value)
+        return if (value > 0.0 && !formatted.startsWith("+") && !formatted.startsWith("-")) {
+            "+$formatted"
+        } else {
+            formatted
+        }
     }
 }

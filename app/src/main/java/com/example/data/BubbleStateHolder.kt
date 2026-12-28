@@ -7,6 +7,7 @@ import com.example.domain.AutoMomentumTracker
 import com.example.domain.IndicatorEngine
 import com.example.domain.LiveCandleSnapshot
 import com.example.domain.PairOcrDetector
+import com.example.domain.PairOcrStabilizer
 import com.example.domain.PriceOcrDetector
 import com.example.domain.ScreenChartAnalyzer
 import com.example.domain.ScreenChartOutcome
@@ -44,6 +45,7 @@ object BubbleStateHolder {
 
     private val autoMomentumTracker = AutoMomentumTracker()
     private val indicatorEngine = IndicatorEngine()
+    private val pairStabilizer = PairOcrStabilizer()
     val autoScheduler = AutoCandleScheduler()
     private var activeScanJob: Job? = null
     private var voiceAnnouncementListener: ((signal: SignalResult, scheduledMinuteIndex: Long?, periodKey: String?) -> Unit)? = null
@@ -91,6 +93,7 @@ object BubbleStateHolder {
             activeScanJob?.cancel()
             activeScanJob = null
             autoMomentumTracker.reset()
+            pairStabilizer.reset()
             autoScheduler.onAutoModeDisabled()
             _autoCountdown.value = null
             _isAutoScanning.value = false
@@ -258,6 +261,7 @@ object BubbleStateHolder {
                         analyzeCapturedBitmap(
                             capturedBitmap = capturedBitmap,
                             indicatorSnapshot = indicatorSnapshot,
+                            timeframe = manualTf,
                         )
                     }
 
@@ -315,12 +319,13 @@ object BubbleStateHolder {
             val (ocrPairLabel, detectedPrice, liveSnapshot) = withContext(Dispatchers.Default) {
                 try {
                     val ocrResult = PairOcrDetector.detectPairAndAxis(captureOutcome.bitmap)
+                    val stabilizedPair = pairStabilizer.stabilize(ocrResult.pairLabel, watchTimestamp)
                     val priceResult = PriceOcrDetector.detect(captureOutcome.bitmap)
                     val snapshot = ScreenChartAnalyzer.extractRightmostCandleSnapshot(
                         bitmap = captureOutcome.bitmap,
-                        pairLabel = ocrResult.pairLabel,
+                        pairLabel = stabilizedPair,
                     )
-                    Triple(ocrResult.pairLabel, priceResult, snapshot)
+                    Triple(stabilizedPair, priceResult, snapshot)
                 } finally {
                     if (!captureOutcome.bitmap.isRecycled) {
                         captureOutcome.bitmap.recycle()
@@ -378,6 +383,7 @@ object BubbleStateHolder {
                 analyzeCapturedBitmap(
                     capturedBitmap = captureOutcome.bitmap,
                     indicatorSnapshot = indicatorSnapshot,
+                    timeframe = timeframe,
                 )
             }
             if (!_isServiceRunning.value || !_isAutoModeEnabled.value) return
@@ -426,11 +432,13 @@ object BubbleStateHolder {
     private suspend fun analyzeCapturedBitmap(
         capturedBitmap: Bitmap,
         indicatorSnapshot: com.example.domain.LiveIndicatorSnapshot? = null,
+        timeframe: CandleTimeframe = _autoTimeframe.value,
     ): Pair<String, ScreenChartOutcome> {
         val (pair, outcome, _) = analyzeCapturedBitmapWithLiveCandle(
             capturedBitmap = capturedBitmap,
             extractLiveCandle = false,
             indicatorSnapshot = indicatorSnapshot,
+            timeframe = timeframe,
         )
         return pair to outcome
     }
@@ -439,23 +447,28 @@ object BubbleStateHolder {
         capturedBitmap: Bitmap,
         extractLiveCandle: Boolean = true,
         indicatorSnapshot: com.example.domain.LiveIndicatorSnapshot? = null,
+        timeframe: CandleTimeframe = _autoTimeframe.value,
     ): Triple<String, ScreenChartOutcome, LiveCandleSnapshot?> {
         return try {
+            val nowMillis = System.currentTimeMillis()
             val ocrResult = PairOcrDetector.detectPairAndAxis(capturedBitmap)
+            val stabilizedPair = pairStabilizer.stabilize(ocrResult.pairLabel, nowMillis)
             val detectedPrice = PriceOcrDetector.detect(capturedBitmap)
             val liveCandle = if (extractLiveCandle) {
                 ScreenChartAnalyzer.extractRightmostCandleSnapshot(
                     bitmap = capturedBitmap,
-                    pairLabel = ocrResult.pairLabel,
+                    pairLabel = stabilizedPair,
                 )
             } else {
                 null
             }
             val chartOutcome = ScreenChartAnalyzer.analyzeBitmap(
                 bitmap = capturedBitmap,
-                detectedPairLabel = ocrResult.pairLabel,
+                detectedPairLabel = stabilizedPair,
                 hasRoundNumberLevel = ocrResult.hasRoundNumberLevel,
+                nowMillis = nowMillis,
                 indicatorSnapshot = indicatorSnapshot,
+                timeframe = timeframe,
             )
             val pricedOutcome = if (chartOutcome is ScreenChartOutcome.Success && detectedPrice != null) {
                 ScreenChartOutcome.Success(
@@ -467,7 +480,7 @@ object BubbleStateHolder {
             } else {
                 chartOutcome
             }
-            Triple(ocrResult.pairLabel, pricedOutcome, liveCandle)
+            Triple(stabilizedPair, pricedOutcome, liveCandle)
         } finally {
             if (!capturedBitmap.isRecycled) {
                 capturedBitmap.recycle()

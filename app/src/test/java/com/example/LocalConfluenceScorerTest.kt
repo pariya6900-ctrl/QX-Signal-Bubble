@@ -3,6 +3,8 @@ package com.example
 import com.example.domain.ConfluenceVote
 import com.example.domain.LiveIndicatorSnapshot
 import com.example.domain.LocalConfluenceScorer
+import com.example.domain.MacdResult
+import com.example.domain.PairOcrStabilizer
 import com.example.domain.ScreenChartAnalyzer
 import com.example.domain.ScreenChartOutcome
 import com.example.domain.SignalRuleGate
@@ -267,7 +269,7 @@ class LocalConfluenceScorerTest {
     }
 
     @Test
-    fun screenChart_mismatchedPairSnapshot_isIgnoredAndMarkedUnavailable() {
+    fun screenChart_mismatchedPairSnapshot_isIgnoredAndUsesLocalExtractedCandles() {
         val pixels = buildRisingMidRangeChartPixels(closedCount = 22)
         val otherPairSnap = LiveIndicatorSnapshot(
             timeframe = CandleTimeframe.M1,
@@ -287,9 +289,122 @@ class LocalConfluenceScorerTest {
         )
         assertTrue(outcome is ScreenChartOutcome.Success)
         val signal = (outcome as ScreenChartOutcome.Success).signal
-        assertEquals(CheckVote.UNAVAILABLE, signal.checkResults[3].vote)
-        assertTrue(signal.checkReasonsBn[3].contains("দেখা যাচ্ছে না"))
+        // GBP/JPY values must NEVER leak into EUR/USD (OTC)
+        assertFalse(signal.checkReasonsBn[3].contains("190.10"))
+        assertFalse(signal.checkReasonsBn[3].contains("190.50"))
+        assertFalse(signal.checkReasonsBn[3].contains("36.0"))
+        // Local indicators from the 22 extracted closed candles ARE computed instead
+        assertTrue(signal.checkResults[3].vote != CheckVote.UNAVAILABLE)
+        assertTrue(signal.checkReasonsBn[3].contains("EMA9"))
+        assertTrue(signal.checkReasonsBn[3].contains("RSI14"))
+        assertTrue(signal.checkReasonsBn[3].contains("স্থানীয় হিসাব"))
         assertEquals(SignalDirection.CALL, signal.direction)
+    }
+
+    @Test
+    fun screenChart_46ClosedCandlesWithoutOcrSnapshot_computesLocalEmaRsiMacd() {
+        val w = 780
+        val h = 260
+        val darkBg = 0xFF0D1424.toInt()
+        val green = 0xFF00E676.toInt()
+        val red = 0xFFFF3D57.toInt()
+        val pixels = IntArray(w * h) { darkBg }
+
+        // High anchor on far left + 45 mixed/accelerating candles = 46 closed candles total
+        drawRect(pixels, w, h, 4, 8, 10, 48, red)
+        for (i in 0 until 45) {
+            val x = 16 + i * 16
+            // Gentle dip then accelerating climb so RSI stays healthy and MACD turns clearly positive
+            val isGreen = i >= 12 || i % 2 == 0
+            val yOffset = if (i < 12) i * 2 else (i - 12) * 3
+            val cy = if (i < 12) 190 + yOffset else 214 - (yOffset * 0.85).toInt()
+            drawRect(pixels, w, h, x, x + 6, cy - 8, cy + 8, if (isGreen) green else red)
+        }
+        // Rightmost live unclosed candle (always dropped -> 46 closed remain)
+        drawRect(pixels, w, h, 745, 751, 90, 140, red)
+
+        val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(
+            pixels = pixels,
+            cropW = w,
+            cropH = h,
+            detectedPairLabel = "USD/DZD (OTC)",
+            indicatorSnapshot = null,
+        )
+        assertTrue(outcome is ScreenChartOutcome.Success)
+        val signal = (outcome as ScreenChartOutcome.Success).signal
+        assertEquals(46, signal.visibleClosedCandleCount)
+        assertTrue("Expected Check 4 to be available locally", signal.checkResults[3].vote != CheckVote.UNAVAILABLE)
+        val indLine = signal.checkReasonsBn[3]
+        assertTrue("Expected EMA9 in '$indLine'", indLine.contains("EMA9"))
+        assertTrue("Expected EMA21 in '$indLine'", indLine.contains("EMA21"))
+        assertTrue("Expected RSI14 in '$indLine'", indLine.contains("RSI14"))
+        assertTrue("Expected MACD in '$indLine'", indLine.contains("MACD"))
+        assertTrue("Expected local Bengali source note in '$indLine'", indLine.contains("স্থানীয় হিসাব"))
+        assertTrue(signal.gateSummaryBn?.contains("উপলব্ধ ৪ টি চেক") == true)
+    }
+
+    @Test
+    fun localIndicatorSnapshot_returnsNullWhenInsufficientOrDegenerateFlatSeries() {
+        val shortList = (0 until 19).map { i ->
+            ScreenChartAnalyzer.DetectedCandle(
+                centerX = i * 10,
+                color = ScreenChartAnalyzer.CandleColor.GREEN,
+                wickTopY = 100 - i,
+                wickBottomY = 110 - i,
+                bodyTopY = 101 - i,
+                bodyBottomY = 109 - i,
+                pixelCount = 20,
+            )
+        }
+        assertNull(ScreenChartAnalyzer.buildLocalCandleIndicatorSnapshot(shortList, "EUR/USD"))
+
+        // Completely flat identical candles -> degenerate range -> null
+        val flatList = (0 until 25).map { i ->
+            ScreenChartAnalyzer.DetectedCandle(
+                centerX = i * 10,
+                color = ScreenChartAnalyzer.CandleColor.GREEN,
+                wickTopY = 100,
+                wickBottomY = 105,
+                bodyTopY = 101,
+                bodyBottomY = 104,
+                pixelCount = 20,
+            )
+        }
+        assertNull(ScreenChartAnalyzer.buildLocalCandleIndicatorSnapshot(flatList, "EUR/USD"))
+    }
+
+    @Test
+    fun macdEvaluation_scoresHistogramSignAndMarksMissingHonestly() {
+        val up = LocalConfluenceScorer.evaluateMacd(MacdResult(macd = 0.5, signal = 0.2, histogram = 0.3))
+        assertEquals(ConfluenceVote.UP, up.vote)
+        assertTrue(up.reasonBn.contains("UP"))
+
+        val down = LocalConfluenceScorer.evaluateMacd(MacdResult(macd = -0.5, signal = -0.2, histogram = -0.3))
+        assertEquals(ConfluenceVote.DOWN, down.vote)
+        assertTrue(down.reasonBn.contains("DOWN"))
+
+        val missing = LocalConfluenceScorer.evaluateMacd(null, closeCount = 25)
+        assertEquals(ConfluenceVote.UNAVAILABLE, missing.vote)
+        assertTrue(missing.reasonBn.contains("দেখা যাচ্ছে না"))
+    }
+
+    @Test
+    fun pairOcrStabilizer_holdsOtcSuffixAcrossFlickerAndSwitchesAfterConfirmation() {
+        val stabilizer = PairOcrStabilizer(hysteresisWindowMs = 90_000L, confirmCount = 2)
+        val t0 = 1_700_000_000_000L
+
+        assertEquals("USD/BRL (OTC)", stabilizer.stabilize("USD/BRL (OTC)", t0))
+        // Single flicker without OTC within window keeps confirmed OTC label
+        assertEquals("USD/BRL (OTC)", stabilizer.stabilize("USD/BRL", t0 + 5_000L))
+        // Unknown frame must not corrupt state
+        assertEquals("Unknown", stabilizer.stabilize("Unknown", t0 + 8_000L))
+        // Reading OTC again resets pending flicker
+        assertEquals("USD/BRL (OTC)", stabilizer.stabilize("USD/BRL (OTC)", t0 + 10_000L))
+        // First non-OTC read holds OTC; second consecutive non-OTC read confirms switch
+        assertEquals("USD/BRL (OTC)", stabilizer.stabilize("USD/BRL", t0 + 15_000L))
+        assertEquals("USD/BRL", stabilizer.stabilize("USD/BRL", t0 + 20_000L))
+        // Base pair change switches immediately
+        assertEquals("USD/EGP (OTC)", stabilizer.stabilize("USD/EGP (OTC)", t0 + 25_000L))
     }
 
     @Test

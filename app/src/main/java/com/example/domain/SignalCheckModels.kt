@@ -15,6 +15,11 @@ data class RuleGateOutcome(
     val checkReasonsBn: List<String>,
     val agreeCount: Int,
     val hasStrongDisagree: Boolean,
+    val availableCount: Int = orderedChecks.count { it.vote != CheckVote.UNAVAILABLE },
+    val unavailableCount: Int = orderedChecks.count { it.vote == CheckVote.UNAVAILABLE },
+    val upAgreeCount: Int = orderedChecks.count { it.vote == CheckVote.CALL },
+    val downAgreeCount: Int = orderedChecks.count { it.vote == CheckVote.PUT },
+    val summaryBn: String = "",
 )
 
 /**
@@ -100,6 +105,14 @@ object SignalRuleGate {
     ): RuleGateOutcome {
         val ordered = normalizeOrderedChecks(checks)
         val linesBn = ordered.map { it.formatLineBn() }
+        val availableChecks = ordered.filter { it.vote != CheckVote.UNAVAILABLE }
+        val unavailableChecks = ordered.filter { it.vote == CheckVote.UNAVAILABLE }
+        val availableCount = availableChecks.size
+        val unavailableCount = unavailableChecks.size
+        val callVotes = availableChecks.count { it.vote == CheckVote.CALL }
+        val putVotes = availableChecks.count { it.vote == CheckVote.PUT }
+        val summaryBn = buildGateCountSummaryBn(ordered)
+        val countBracketBn = buildCountBracketBn(callVotes, putVotes, availableCount, unavailableCount)
 
         // Gate 1: Unclear / blurry / cropped image
         if (!isChartClear) {
@@ -113,6 +126,11 @@ object SignalRuleGate {
                 checkReasonsBn = linesBn,
                 agreeCount = 0,
                 hasStrongDisagree = false,
+                availableCount = availableCount,
+                unavailableCount = unavailableCount,
+                upAgreeCount = callVotes,
+                downAgreeCount = putVotes,
+                summaryBn = summaryBn,
             )
         }
 
@@ -133,12 +151,15 @@ object SignalRuleGate {
                 checkReasonsBn = linesBn,
                 agreeCount = 0,
                 hasStrongDisagree = false,
+                availableCount = availableCount,
+                unavailableCount = unavailableCount,
+                upAgreeCount = callVotes,
+                downAgreeCount = putVotes,
+                summaryBn = summaryBn,
             )
         }
 
         // Determine candidate direction from proposed direction, or majority vote if proposed is WAIT
-        val callVotes = ordered.count { it.vote == CheckVote.CALL }
-        val putVotes = ordered.count { it.vote == CheckVote.PUT }
         val candidate = when (proposedDirection) {
             SignalDirection.CALL -> SignalDirection.CALL
             SignalDirection.PUT -> SignalDirection.PUT
@@ -155,16 +176,26 @@ object SignalRuleGate {
                 nearSupport && putVotes > callVotes -> MSG_SUPPORT_PULLBACK_BN
                 else -> null
             }
+            val waitReason = if (warn != null) {
+                warn
+            } else {
+                "$MSG_NOT_ENOUGH_AGREE_BN $countBracketBn"
+            }
             return RuleGateOutcome(
                 direction = SignalDirection.WAIT,
                 confidencePercent = proposedConfidence.coerceIn(0, 49),
                 shortReason = "waiting for clear setup",
-                blockedReasonBn = warn ?: MSG_NOT_ENOUGH_AGREE_BN,
+                blockedReasonBn = waitReason,
                 proximityWarningBn = warn,
                 orderedChecks = ordered,
                 checkReasonsBn = linesBn,
                 agreeCount = maxOf(callVotes, putVotes),
                 hasStrongDisagree = false,
+                availableCount = availableCount,
+                unavailableCount = unavailableCount,
+                upAgreeCount = callVotes,
+                downAgreeCount = putVotes,
+                summaryBn = summaryBn,
             )
         }
 
@@ -181,8 +212,13 @@ object SignalRuleGate {
                 proximityWarningBn = MSG_RESISTANCE_PULLBACK_BN,
                 orderedChecks = ordered,
                 checkReasonsBn = linesBn,
-                agreeCount = ordered.count { it.vote == targetVote },
+                agreeCount = callVotes,
                 hasStrongDisagree = true,
+                availableCount = availableCount,
+                unavailableCount = unavailableCount,
+                upAgreeCount = callVotes,
+                downAgreeCount = putVotes,
+                summaryBn = summaryBn,
             )
         }
         if (candidate == SignalDirection.PUT && nearSupport) {
@@ -194,16 +230,20 @@ object SignalRuleGate {
                 proximityWarningBn = MSG_SUPPORT_PULLBACK_BN,
                 orderedChecks = ordered,
                 checkReasonsBn = linesBn,
-                agreeCount = ordered.count { it.vote == targetVote },
+                agreeCount = putVotes,
                 hasStrongDisagree = true,
+                availableCount = availableCount,
+                unavailableCount = unavailableCount,
+                upAgreeCount = callVotes,
+                downAgreeCount = putVotes,
+                summaryBn = summaryBn,
             )
         }
 
-        // Gate 4: At least 3 agreeing checks AND zero strongly disagreeing checks
-        val agreeCount = ordered.count { it.vote == targetVote }
-        val hasStrongDisagree = ordered.any {
-            it.vote != CheckVote.UNAVAILABLE &&
-                it.vote != targetVote &&
+        // Gate 4: At least 3 AVAILABLE agreeing checks AND zero strongly disagreeing checks
+        val agreeCount = availableChecks.count { it.vote == targetVote }
+        val hasStrongDisagree = availableChecks.any {
+            it.vote != targetVote &&
                 (it.strongDisagree || (it.vote == oppositeVote && it.strongDisagree))
         }
 
@@ -212,12 +252,17 @@ object SignalRuleGate {
                 direction = SignalDirection.WAIT,
                 confidencePercent = 0,
                 shortReason = "strong check conflict",
-                blockedReasonBn = MSG_STRONG_DISAGREE_BN,
+                blockedReasonBn = "$MSG_STRONG_DISAGREE_BN $countBracketBn",
                 proximityWarningBn = existingPullbackWarningBn,
                 orderedChecks = ordered,
                 checkReasonsBn = linesBn,
                 agreeCount = agreeCount,
                 hasStrongDisagree = true,
+                availableCount = availableCount,
+                unavailableCount = unavailableCount,
+                upAgreeCount = callVotes,
+                downAgreeCount = putVotes,
+                summaryBn = summaryBn,
             )
         }
 
@@ -226,12 +271,17 @@ object SignalRuleGate {
                 direction = SignalDirection.WAIT,
                 confidencePercent = 0,
                 shortReason = "under 3 checks agree",
-                blockedReasonBn = "$MSG_NOT_ENOUGH_AGREE_BN (${toBengaliDigits(agreeCount)}/৪)",
+                blockedReasonBn = "$MSG_NOT_ENOUGH_AGREE_BN $countBracketBn",
                 proximityWarningBn = existingPullbackWarningBn,
                 orderedChecks = ordered,
                 checkReasonsBn = linesBn,
                 agreeCount = agreeCount,
                 hasStrongDisagree = false,
+                availableCount = availableCount,
+                unavailableCount = unavailableCount,
+                upAgreeCount = callVotes,
+                downAgreeCount = putVotes,
+                summaryBn = summaryBn,
             )
         }
 
@@ -251,7 +301,47 @@ object SignalRuleGate {
             checkReasonsBn = linesBn,
             agreeCount = agreeCount,
             hasStrongDisagree = false,
+            availableCount = availableCount,
+            unavailableCount = unavailableCount,
+            upAgreeCount = callVotes,
+            downAgreeCount = putVotes,
+            summaryBn = summaryBn,
         )
+    }
+
+    fun buildGateCountSummaryBn(orderedChecks: List<SignalCheckResult>): String {
+        val available = orderedChecks.filter { it.vote != CheckVote.UNAVAILABLE }
+        val unavailable = orderedChecks.filter { it.vote == CheckVote.UNAVAILABLE }
+        val up = available.count { it.vote == CheckVote.CALL }
+        val down = available.count { it.vote == CheckVote.PUT }
+        val availBn = toBengaliDigits(available.size)
+        val upBn = toBengaliDigits(up)
+        val downBn = toBengaliDigits(down)
+        val base = "উপলব্ধ $availBn টি চেক: UP $upBn/$availBn, DOWN $downBn/$availBn"
+        return if (unavailable.isNotEmpty()) {
+            val unavailBn = toBengaliDigits(unavailable.size)
+            val names = unavailable.joinToString(", ") { it.id.labelBn }
+            "$base • অনুপলব্ধ: $unavailBn টি ($names)"
+        } else {
+            base
+        }
+    }
+
+    private fun buildCountBracketBn(
+        upCount: Int,
+        downCount: Int,
+        availableCount: Int,
+        unavailableCount: Int,
+    ): String {
+        val availBn = toBengaliDigits(availableCount)
+        val upBn = toBengaliDigits(upCount)
+        val downBn = toBengaliDigits(downCount)
+        val unavailPart = if (unavailableCount > 0) {
+            ", অনুপলব্ধ ${toBengaliDigits(unavailableCount)}টি"
+        } else {
+            ""
+        }
+        return "(UP $upBn/$availBn, DOWN $downBn/$availBn$unavailPart)"
     }
 
     fun toBengaliDigits(number: Int): String {

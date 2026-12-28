@@ -148,7 +148,9 @@ class SignalRulesV19Test {
         assertTrue(signal.checkReasonsBn[1].startsWith("২)"))
         assertTrue(signal.checkReasonsBn[2].startsWith("৩)"))
         assertTrue(signal.checkReasonsBn[3].startsWith("৪)"))
-        assertTrue(signal.checkReasonsBn[3].contains("দেখা যাচ্ছে না"))
+        assertTrue(signal.checkReasonsBn[3].contains("EMA9"))
+        assertTrue(signal.checkReasonsBn[3].contains("RSI14"))
+        assertTrue(signal.checkReasonsBn[3].contains("স্থানীয় হিসাব"))
     }
 
     // --- 2. Strict Rule Gate: >=3 agreeing, no strong disagree, S/R block, unclear image ---
@@ -172,6 +174,15 @@ class SignalRulesV19Test {
         )
         assertEquals(SignalDirection.WAIT, blockedLowAgree.direction)
         assertEquals(0, blockedLowAgree.confidencePercent)
+        assertEquals(3, blockedLowAgree.availableCount)
+        assertEquals(1, blockedLowAgree.unavailableCount)
+        assertEquals(2, blockedLowAgree.upAgreeCount)
+        assertEquals(0, blockedLowAgree.downAgreeCount)
+        assertTrue("Expected available-only denominator /৩ in '${blockedLowAgree.blockedReasonBn}'",
+            blockedLowAgree.blockedReasonBn?.contains("UP ২/৩") == true)
+        assertTrue(blockedLowAgree.blockedReasonBn?.contains("অনুপলব্ধ ১টি") == true)
+        assertTrue(blockedLowAgree.summaryBn.contains("উপলব্ধ ৩ টি চেক"))
+        assertTrue(blockedLowAgree.summaryBn.contains("অনুপলব্ধ: ১ টি"))
 
         val threeAgreeOneStrongOpp = listOf(
             SignalCheckResult(CheckId.TREND, CheckVote.CALL, false, "আপট্রেন্ড"),
@@ -363,6 +374,73 @@ class SignalRulesV19Test {
         // Attempting to mark a WAIT signal is ignored
         val waitAttempt = SignalHistoryMath.applyOutcome(entries, "5", SignalOutcomeMark.WIN)
         assertEquals(SignalOutcomeMark.UNMARKED, waitAttempt.first { it.id == "5" }.outcome)
+    }
+
+    @Test
+    fun signalHistoryMath_dedupesSameCandlePairTimeframeSignalPreservesOutcomeAndSkipsUnknown() {
+        val baseMinute = 1_700_000_040_000L // aligned 1m boundary (..:00)
+        val firstScan = SignalHistoryEntry(
+            id = "e1",
+            timestampMillis = baseMinute + 10_000L,
+            pairLabel = "USD/BRL (OTC)",
+            timeframeLabel = "1m",
+            direction = SignalDirection.CALL,
+            confidencePercent = 70,
+            checkReasonsBn = listOf("first"),
+            outcome = SignalOutcomeMark.WIN,
+        )
+        // Same candle, same base pair (OTC suffix flickered off!), same direction
+        val secondScanFlicker = SignalHistoryEntry(
+            id = "e2",
+            timestampMillis = baseMinute + 35_000L,
+            pairLabel = "USD/BRL",
+            timeframeLabel = "1m",
+            direction = SignalDirection.CALL,
+            confidencePercent = 74,
+            checkReasonsBn = listOf("second"),
+            outcome = SignalOutcomeMark.UNMARKED,
+        )
+        // Unknown pair scan must never be stored
+        val unknownScan = SignalHistoryEntry(
+            id = "e-unk",
+            timestampMillis = baseMinute + 40_000L,
+            pairLabel = "Unknown",
+            timeframeLabel = "1m",
+            direction = SignalDirection.WAIT,
+            confidencePercent = null,
+            checkReasonsBn = listOf("unknown"),
+            outcome = SignalOutcomeMark.UNMARKED,
+        )
+        // Next candle boundary IS a distinct entry
+        val nextCandle = SignalHistoryEntry(
+            id = "e3",
+            timestampMillis = baseMinute + 75_000L,
+            pairLabel = "USD/BRL (OTC)",
+            timeframeLabel = "1m",
+            direction = SignalDirection.CALL,
+            confidencePercent = 68,
+            checkReasonsBn = listOf("next candle"),
+            outcome = SignalOutcomeMark.UNMARKED,
+        )
+
+        var history = SignalHistoryMath.upsert(emptyList(), firstScan)
+        history = SignalHistoryMath.upsert(history, secondScanFlicker)
+        history = SignalHistoryMath.upsert(history, unknownScan)
+        assertEquals("Flicker in same candle must dedupe to 1 entry and Unknown skipped", 1, history.size)
+        assertEquals("e1", history[0].id)
+        assertEquals("USD/BRL (OTC)", history[0].pairLabel)
+        assertEquals(SignalOutcomeMark.WIN, history[0].outcome)
+        assertEquals(74, history[0].confidencePercent)
+
+        history = SignalHistoryMath.upsert(history, nextCandle)
+        assertEquals(2, history.size)
+
+        // Repeated WAIT spam on USD/EGP vs USD/EGP (OTC) collapses to 1 on load/deduplicate
+        val egpWait1 = SignalHistoryEntry("w1", baseMinute + 5_000L, "USD/EGP", "1m", SignalDirection.WAIT, null, emptyList())
+        val egpWait2 = SignalHistoryEntry("w2", baseMinute + 25_000L, "USD/EGP (OTC)", "1m", SignalDirection.WAIT, null, emptyList())
+        val collapsed = SignalHistoryMath.deduplicate(listOf(egpWait1, egpWait2, unknownScan), dropUnknown = true)
+        assertEquals(1, collapsed.size)
+        assertEquals("USD/EGP (OTC)", collapsed[0].pairLabel)
     }
 
     private fun entry(

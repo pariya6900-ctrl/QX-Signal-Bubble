@@ -35,12 +35,133 @@ data class PairWinRateStat(
 object SignalHistoryMath {
     const val UNKNOWN_PAIR = "Unknown"
 
+    private val OTC_SUFFIX_REGEX = Regex("""\s*\(?\s*OTC\s*\)?\s*$""", RegexOption.IGNORE_CASE)
+    private val SLASH_SPACES_REGEX = Regex("""\s*/\s*""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
     fun normalizePair(rawPair: String?): String {
         val cleaned = rawPair?.trim().orEmpty()
-        if (cleaned.isEmpty() || cleaned.equals("unknown", ignoreCase = true) || cleaned == "--") {
+        if (cleaned.isEmpty() || cleaned.equals("unknown", ignoreCase = true) ||
+            cleaned.startsWith("unknown ", ignoreCase = true) || cleaned == "--"
+        ) {
             return UNKNOWN_PAIR
         }
         return cleaned
+    }
+
+    /**
+     * Strips any trailing OTC suffix and normalizes spacing/casing for dedupe & stabilization keys.
+     * Example: "USD/BRL (OTC)", "usd / brl", "USD/BRL" -> "USD/BRL".
+     */
+    fun basePairKey(rawPair: String?): String {
+        val normalized = normalizePair(rawPair)
+        if (normalized == UNKNOWN_PAIR) return UNKNOWN_PAIR
+        val withoutOtc = normalized
+            .replace(OTC_SUFFIX_REGEX, "")
+            .replace(SLASH_SPACES_REGEX, "/")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+            .uppercase()
+        return if (withoutOtc.isEmpty() || withoutOtc == "UNKNOWN") UNKNOWN_PAIR else withoutOtc
+    }
+
+    fun isUnknownPair(rawPair: String?): Boolean = basePairKey(rawPair) == UNKNOWN_PAIR
+
+    fun timeframePeriodMs(timeframeLabel: String?): Long {
+        val cleaned = timeframeLabel?.trim()?.lowercase().orEmpty()
+        return when {
+            cleaned.startsWith("5") -> 5L * 60_000L
+            cleaned.startsWith("2") -> 2L * 60_000L
+            else -> 60_000L
+        }
+    }
+
+    fun normalizeTimeframeLabel(timeframeLabel: String?): String {
+        val cleaned = timeframeLabel?.trim()?.lowercase().orEmpty()
+        return when {
+            cleaned.startsWith("5") -> "5m"
+            cleaned.startsWith("2") -> "2m"
+            cleaned.startsWith("1") -> "1m"
+            cleaned.isNotEmpty() -> cleaned
+            else -> "1m"
+        }
+    }
+
+    fun candleBucketEndMillis(timestampMillis: Long, timeframeLabel: String?): Long {
+        val periodMs = timeframePeriodMs(timeframeLabel)
+        return (Math.floorDiv(timestampMillis, periodMs) + 1L) * periodMs
+    }
+
+    fun dedupeKey(entry: SignalHistoryEntry): String {
+        val pairKey = basePairKey(entry.pairLabel)
+        val tfKey = normalizeTimeframeLabel(entry.timeframeLabel)
+        val bucketEnd = candleBucketEndMillis(entry.timestampMillis, tfKey)
+        return "$pairKey|$tfKey|$bucketEnd|${entry.direction.name}"
+    }
+
+    fun mergeEntry(existing: SignalHistoryEntry, incoming: SignalHistoryEntry): SignalHistoryEntry {
+        val newer = if (incoming.timestampMillis >= existing.timestampMillis) incoming else existing
+        val older = if (incoming.timestampMillis >= existing.timestampMillis) existing else incoming
+        val preservedOutcome = when {
+            existing.direction == SignalDirection.WAIT -> SignalOutcomeMark.UNMARKED
+            existing.outcome != SignalOutcomeMark.UNMARKED -> existing.outcome
+            incoming.outcome != SignalOutcomeMark.UNMARKED -> incoming.outcome
+            else -> SignalOutcomeMark.UNMARKED
+        }
+        val preferredPair = when {
+            newer.pairLabel.contains("OTC", ignoreCase = true) -> newer.pairLabel
+            older.pairLabel.contains("OTC", ignoreCase = true) &&
+                basePairKey(older.pairLabel) == basePairKey(newer.pairLabel) -> older.pairLabel
+            else -> newer.pairLabel
+        }
+        return newer.copy(
+            id = existing.id,
+            pairLabel = preferredPair,
+            outcome = preservedOutcome,
+            checkReasonsBn = newer.checkReasonsBn.ifEmpty { older.checkReasonsBn },
+            confidencePercent = newer.confidencePercent ?: older.confidencePercent,
+        )
+    }
+
+    /**
+     * Collapses duplicate entries sharing the same normalized base-pair + timeframe + candle boundary + signal,
+     * preserving any WIN/LOSS mark. Optionally drops Unknown-pair entries.
+     */
+    fun deduplicate(
+        entries: List<SignalHistoryEntry>,
+        dropUnknown: Boolean = false,
+    ): List<SignalHistoryEntry> {
+        val byKey = linkedMapOf<String, SignalHistoryEntry>()
+        for (entry in entries) {
+            if (dropUnknown && isUnknownPair(entry.pairLabel)) continue
+            val key = dedupeKey(entry)
+            val existing = byKey[key]
+            byKey[key] = if (existing == null) entry else mergeEntry(existing, entry)
+        }
+        return byKey.values.sortedByDescending { it.timestampMillis }
+    }
+
+    /**
+     * Inserts or replaces the matching candle's entry (at most 1 entry per normalized pair + timeframe +
+     * candle boundary + direction), preserving any WIN/LOSS mark. Never saves Unknown-pair entries.
+     */
+    fun upsert(
+        current: List<SignalHistoryEntry>,
+        incoming: SignalHistoryEntry,
+        maxEntries: Int = 200,
+    ): List<SignalHistoryEntry> {
+        val cleaned = deduplicate(current, dropUnknown = true)
+        if (isUnknownPair(incoming.pairLabel)) return cleaned
+        val incomingKey = dedupeKey(incoming)
+        val byKey = linkedMapOf<String, SignalHistoryEntry>()
+        for (item in cleaned) {
+            byKey[dedupeKey(item)] = item
+        }
+        val existing = byKey[incomingKey]
+        byKey[incomingKey] = if (existing == null) incoming else mergeEntry(existing, incoming)
+        return byKey.values
+            .sortedByDescending { it.timestampMillis }
+            .take(maxEntries)
     }
 
     /**
@@ -338,7 +459,12 @@ object SignalHistoryStore {
 
     fun load(context: Context): List<SignalHistoryEntry> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return SignalHistoryCodec.decode(prefs.getString(KEY_HISTORY_JSON, null))
+        val decoded = SignalHistoryCodec.decode(prefs.getString(KEY_HISTORY_JSON, null))
+        val deduped = SignalHistoryMath.deduplicate(decoded, dropUnknown = true).take(MAX_ENTRIES)
+        if (deduped.size != decoded.size) {
+            save(context, deduped)
+        }
+        return deduped
     }
 
     fun append(
@@ -347,8 +473,11 @@ object SignalHistoryStore {
         timeframeLabel: String,
     ): List<SignalHistoryEntry> {
         val current = load(context)
+        if (SignalHistoryMath.isUnknownPair(signal.detectedPairLabel)) {
+            return current
+        }
         val entry = SignalHistoryMath.createEntry(signal = signal, timeframeLabel = timeframeLabel)
-        val updated = (listOf(entry) + current).take(MAX_ENTRIES)
+        val updated = SignalHistoryMath.upsert(current = current, incoming = entry, maxEntries = MAX_ENTRIES)
         save(context, updated)
         return updated
     }
