@@ -6,5 +6,4 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <exclude domain="sharedpref" path="qx_gemini_private_prefs.xml" />
 </full-backup-content>

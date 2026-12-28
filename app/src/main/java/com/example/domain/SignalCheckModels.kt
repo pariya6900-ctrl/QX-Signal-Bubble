@@ -18,9 +18,9 @@ data class RuleGateOutcome(
 )
 
 /**
- * Pure Kotlin strict v1.9 signal rule gate.
+ * Pure Kotlin strict local signal rule gate.
  *
- * Enforces every requirement regardless of AI or pattern output:
+ * Enforces every requirement for local chart analysis:
  * 1. Unclear/blurry/cropped image -> WAIT with Bengali message.
  * 2. Fewer than 20 visible closed candles -> WAIT asking user to zoom out in Bengali.
  * 3. Exact check order: TREND, SUPPORT_RESISTANCE, PATTERN_3_CANDLE, INDICATORS.

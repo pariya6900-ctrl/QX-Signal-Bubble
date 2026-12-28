@@ -11,8 +11,14 @@ import com.example.domain.ScreenChartOutcome
 import com.example.domain.SignalAnalyzer
 import com.example.domain.SignalRuleGate
 import com.example.model.AnalysisSource
+import com.example.data.BubbleStateHolder
+import com.example.data.ScreenCaptureOutcome
+import com.example.model.BubbleScanState
 import com.example.model.Candle
+import com.example.model.CandleTimeframe
 import com.example.model.SignalDirection
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -35,7 +41,63 @@ class SignalEngineTest {
         assertEquals(SignalDirection.WAIT, result.direction)
         assertFalse(result.isLiveData)
         assertEquals("Screen capture unavailable: permission denied", result.screenFailureReason)
-        assertTrue(result.failedReasons.any { it.contains("Live data unavailable") })
+        assertTrue(result.failedReasons.any { it.contains("স্ক্রিন ক্যাপচার") })
+    }
+
+    @Test
+    fun triggerPredict_captureFailed_showsBengaliWaitNoChartWithNoSignalOrVoice() = runTest {
+        var voiceCalls = 0
+        BubbleStateHolder.setServiceRunning(true)
+        BubbleStateHolder.setVoiceEnabled(true)
+        BubbleStateHolder.setVoiceAnnouncementListener { _, _, _ -> voiceCalls++ }
+        val previousLastSignal = BubbleStateHolder.lastSignal.value
+        try {
+            BubbleStateHolder.triggerPredict(
+                scope = this,
+                captureScreenFrame = { ScreenCaptureOutcome.Failed("permission denied") },
+            )
+            advanceUntilIdle()
+
+            val state = BubbleStateHolder.scanState.value
+            assertTrue("Expected BubbleScanState.NoChart, got $state", state is BubbleScanState.NoChart)
+            val noChart = state as BubbleScanState.NoChart
+            assertTrue(noChart.title.contains("WAIT"))
+            assertTrue(noChart.messageBn.contains("স্ক্রিন ক্যাপচার"))
+            assertTrue(noChart.messageBn.contains("WAIT"))
+            assertEquals("No voice announcement should fire on capture failure", 0, voiceCalls)
+            assertEquals("No CALL/PUT signal should be written on capture failure", previousLastSignal, BubbleStateHolder.lastSignal.value)
+        } finally {
+            BubbleStateHolder.setVoiceAnnouncementListener(null)
+            BubbleStateHolder.setServiceRunning(false)
+        }
+    }
+
+    @Test
+    fun runAutoFinalSignalCycle_captureFailed_showsNoChartAndDoesNotEmitSignalOrVoice() = runTest {
+        var voiceCalls = 0
+        BubbleStateHolder.setServiceRunning(true)
+        BubbleStateHolder.setAutoModeEnabled(true)
+        BubbleStateHolder.setVoiceEnabled(true)
+        BubbleStateHolder.setVoiceAnnouncementListener { _, _, _ -> voiceCalls++ }
+        val previousLastSignal = BubbleStateHolder.lastSignal.value
+        try {
+            BubbleStateHolder.runAutoFinalSignalCycle(
+                periodStartMillis = 1_700_000_040_000L,
+                timeframe = CandleTimeframe.M1,
+                captureScreenFrame = { ScreenCaptureOutcome.Failed("MediaProjection unavailable") },
+            )
+
+            val state = BubbleStateHolder.scanState.value
+            assertTrue("Expected BubbleScanState.NoChart, got $state", state is BubbleScanState.NoChart)
+            val noChart = state as BubbleScanState.NoChart
+            assertTrue(noChart.messageBn.contains("স্ক্রিন ক্যাপচার"))
+            assertEquals(0, voiceCalls)
+            assertEquals(previousLastSignal, BubbleStateHolder.lastSignal.value)
+        } finally {
+            BubbleStateHolder.setVoiceAnnouncementListener(null)
+            BubbleStateHolder.setAutoModeEnabled(false)
+            BubbleStateHolder.setServiceRunning(false)
+        }
     }
 
     @Test

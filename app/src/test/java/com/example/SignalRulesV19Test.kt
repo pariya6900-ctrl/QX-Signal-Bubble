@@ -1,6 +1,5 @@
 package com.example
 
-import com.example.data.GeminiVisionClient
 import com.example.data.PairWinRateStat
 import com.example.data.SignalHistoryCodec
 import com.example.data.SignalHistoryEntry
@@ -9,23 +8,16 @@ import com.example.data.SignalOutcomeMark
 import com.example.domain.CandlePatternEngine
 import com.example.domain.ChartContext
 import com.example.domain.ExtractedCandleColor
-import com.example.domain.GeminiJsonParser
-import com.example.domain.GeminiOpinion
-import com.example.domain.GeminiSignalCombiner
 import com.example.domain.RelativeBodySize
 import com.example.domain.RichChartCandle
 import com.example.domain.ScreenChartAnalyzer
 import com.example.domain.ScreenChartOutcome
 import com.example.domain.SignalRuleGate
-import com.example.model.AnalysisSource
-import com.example.model.CandleTimeframe
 import com.example.model.CheckId
 import com.example.model.CheckVote
 import com.example.model.SignalCheckResult
 import com.example.model.SignalDirection
-import com.example.model.SignalResult
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -299,87 +291,7 @@ class SignalRulesV19Test {
         assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN, resMatch.proximityWarning)
     }
 
-    // --- 3. AI parser, prompt & combiner enforce v1.9 rules ---
-
-    @Test
-    fun aiPrompt_mentionsAllStrictV19Rules() {
-        val prompt = GeminiVisionClient.buildPrompt(CandleTimeframe.M1)
-        assertTrue(prompt.contains("20"))
-        assertFalse(prompt.contains("30"))
-        assertTrue(prompt.contains("unclosed"))
-        assertTrue(prompt.contains("দেখা যাচ্ছে না"))
-        assertTrue(prompt.contains("near_resistance"))
-        assertTrue(prompt.contains("near_support"))
-        assertTrue(prompt.contains("trend_reason_bn"))
-        assertTrue(prompt.contains("sr_reason_bn"))
-        assertTrue(prompt.contains("pattern_reason_bn"))
-        assertTrue(prompt.contains("indicator_reason_bn"))
-    }
-
-    @Test
-    fun aiParserAndCombiner_downgradeInvalidAiCallToWait() {
-        // Case A: AI claims CALL even though candle_count < 20 -> downgraded to WAIT
-        val fewJson = """
-            {
-              "direction":"CALL","confidence":80,"chart_clear":true,"candle_count":19,
-              "near_resistance":false,"near_support":false,"pullback_warning":false,"reason":"up",
-              "trend_vote":"CALL","trend_strong_disagree":false,"trend_reason_bn":"আপট্রেন্ড",
-              "sr_vote":"CALL","sr_strong_disagree":false,"sr_reason_bn":"মাঝামাঝি",
-              "pattern_vote":"CALL","pattern_strong_disagree":false,"pattern_reason_bn":"engulfing",
-              "indicator_visible":false,"indicator_vote":"UNAVAILABLE","indicator_strong_disagree":false,"indicator_reason_bn":"দেখা যাচ্ছে না"
-            }
-        """.trimIndent()
-        val fewOp = GeminiJsonParser.parseOpinion(fewJson)!!
-        val localValid = makeScreenSignal(SignalDirection.CALL, 68, closedCount = 35)
-        val combinedFew = GeminiSignalCombiner.combine(localValid, fewOp)
-        assertEquals(SignalDirection.WAIT, combinedFew.direction)
-        assertTrue(combinedFew.failedReasons.any { it.contains("২০টি ক্যান্ডেল") })
-
-        // Case B: AI claims CALL but chart_clear = false -> WAIT
-        val unclearOp = GeminiOpinion(
-            direction = SignalDirection.CALL,
-            confidencePercent = 82,
-            reason = "blurry",
-            pullbackWarning = false,
-            chartClear = false,
-            candleCount = 35,
-        )
-        val combinedUnclear = GeminiSignalCombiner.combine(localValid, unclearOp)
-        assertEquals(SignalDirection.WAIT, combinedUnclear.direction)
-        assertEquals(SignalRuleGate.MSG_UNCLEAR_CHART_BN, combinedUnclear.failedReasons.first())
-
-        // Case C: AI claims CALL just below resistance -> WAIT + Bengali pullback warning
-        val resOp = GeminiOpinion(
-            direction = SignalDirection.CALL,
-            confidencePercent = 82,
-            reason = "strong push",
-            pullbackWarning = true,
-            chartClear = true,
-            candleCount = 35,
-            nearResistance = true,
-        )
-        val combinedRes = GeminiSignalCombiner.combine(localValid, resOp)
-        assertEquals(SignalDirection.WAIT, combinedRes.direction)
-        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN, combinedRes.proximityWarning)
-
-        // Case D: AI claims CALL with invisible indicator -> indicator stays UNAVAILABLE ('দেখা যাচ্ছে না')
-        val invIndJson = """
-            {
-              "direction":"CALL","confidence":72,"chart_clear":true,"candle_count":34,
-              "near_resistance":false,"near_support":false,"pullback_warning":false,"reason":"clean trend",
-              "trend_vote":"CALL","trend_strong_disagree":false,"trend_reason_bn":"আপট্রেন্ড",
-              "sr_vote":"CALL","sr_strong_disagree":false,"sr_reason_bn":"মাঝামাঝি জোন",
-              "pattern_vote":"CALL","pattern_strong_disagree":false,"pattern_reason_bn":"সবুজ ক্যান্ডেল",
-              "indicator_visible":false,"indicator_vote":"CALL","indicator_strong_disagree":false,"indicator_reason_bn":"RSI 60"
-            }
-        """.trimIndent()
-        val parsedInv = GeminiJsonParser.parseOpinion(invIndJson)!!
-        assertFalse(parsedInv.indicatorVisible)
-        assertEquals(CheckVote.UNAVAILABLE, parsedInv.checks[3].vote)
-        assertEquals("দেখা যাচ্ছে না", parsedInv.checks[3].reasonBn)
-    }
-
-    // --- 4. Local Signal History codec, outcome marks & win rate by pair ---
+    // --- 3. Local Signal History codec, outcome marks & win rate by pair ---
 
     @Test
     fun signalHistoryCodec_roundTripsBengaliReasonsAndOutcomes() {
@@ -468,38 +380,6 @@ class SignalRulesV19Test {
         checkReasonsBn = emptyList(),
         outcome = outcome,
     )
-
-    private fun makeScreenSignal(
-        direction: SignalDirection,
-        confidence: Int,
-        closedCount: Int,
-    ): SignalResult {
-        val vote = if (direction == SignalDirection.CALL) CheckVote.CALL else CheckVote.PUT
-        val checks = listOf(
-            SignalCheckResult(CheckId.TREND, vote, false, "ট্রেন্ড"),
-            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, vote, false, "মাঝামাঝি"),
-            SignalCheckResult(CheckId.PATTERN_3_CANDLE, vote, false, "প্যাটার্ন"),
-            SignalCheckResult(CheckId.INDICATORS, CheckVote.UNAVAILABLE, false, "দেখা যাচ্ছে না"),
-        )
-        return SignalResult(
-            detectedPairLabel = "EUR/USD",
-            direction = direction,
-            confidencePercent = confidence,
-            signalTimeMillis = 1_000L,
-            enterAtMillis = 60_000L,
-            endsAtMillis = 120_000L,
-            isLiveData = false,
-            lastCandleTimeSec = null,
-            lastCandlePrice = null,
-            reasons = listOf("ok"),
-            failedReasons = emptyList(),
-            source = AnalysisSource.SCREEN_ANALYSIS,
-            checkResults = checks,
-            checkReasonsBn = checks.map { it.formatLineBn() },
-            visibleClosedCandleCount = closedCount,
-            isChartClear = true,
-        )
-    }
 
     private fun richCandle(
         idx: Int,

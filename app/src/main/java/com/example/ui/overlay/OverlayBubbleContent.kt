@@ -70,7 +70,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.AutoCountdownUiState
-import com.example.domain.AiProviderStatusFormatter
 import com.example.domain.SignalAnalyzer
 import com.example.model.AnalysisSource
 import com.example.model.BubbleScanState
@@ -105,9 +104,7 @@ fun OverlayBubbleRoot(
     isVoiceEnabled: Boolean = true,
     selectedTimeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
     autoCountdown: AutoCountdownUiState? = null,
-    isGeminiEnabled: Boolean = false,
-    geminiStatusText: String = "OFF",
-    indicatorSummary: String = "Indicators: collecting 0/15",
+    indicatorSummary: String = "Indicators: দেখা যাচ্ছে না (local only)",
     onBubbleTap: () -> Unit,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
@@ -134,8 +131,6 @@ fun OverlayBubbleRoot(
                 isVoiceEnabled = isVoiceEnabled,
                 selectedTimeframe = selectedTimeframe,
                 autoCountdown = autoCountdown,
-                isGeminiEnabled = isGeminiEnabled,
-                geminiStatusText = geminiStatusText,
                 indicatorSummary = indicatorSummary,
                 onMinimize = onMinimize,
                 onCloseService = onCloseService,
@@ -267,8 +262,6 @@ private fun ExpandedSignalCard(
     isVoiceEnabled: Boolean,
     selectedTimeframe: CandleTimeframe,
     autoCountdown: AutoCountdownUiState?,
-    isGeminiEnabled: Boolean,
-    geminiStatusText: String,
     indicatorSummary: String,
     onMinimize: () -> Unit,
     onCloseService: () -> Unit,
@@ -382,11 +375,6 @@ private fun ExpandedSignalCard(
             if (isAutoModeEnabled && autoCountdown != null) {
                 AutoModeCountdownBar(countdown = autoCountdown)
             }
-
-            GeminiOverlayStatusBar(
-                isGeminiEnabled = isGeminiEnabled,
-                geminiStatusText = geminiStatusText,
-            )
 
             IndicatorOverlayStatusBar(
                 indicatorSummary = indicatorSummary,
@@ -656,76 +644,6 @@ private fun AutoModeCountdownBar(
 }
 
 @Composable
-private fun GeminiOverlayStatusBar(
-    isGeminiEnabled: Boolean,
-    geminiStatusText: String,
-) {
-    val isOpenRouterLine = geminiStatusText.startsWith("OPENROUTER •")
-    val isUnifiedAiLine = geminiStatusText.startsWith("AI:")
-    val isActiveLine = isGeminiEnabled || isOpenRouterLine || isUnifiedAiLine
-
-    val isWarningStatus = isActiveLine && AiProviderStatusFormatter.isWarningStatusText(geminiStatusText)
-    val accent = when {
-        !isActiveLine -> QxTextMuted
-        isWarningStatus -> QxAmber
-        else -> QxCyan
-    }
-
-    val (prefix, detail) = when {
-        isUnifiedAiLine -> "AI:" to geminiStatusText.removePrefix("AI:").trim()
-        isOpenRouterLine -> "OPENROUTER" to "• ${geminiStatusText.removePrefix("OPENROUTER •").trim()}"
-        isGeminiEnabled -> "GEMINI: ON" to "• $geminiStatusText"
-        else -> "GEMINI: OFF" to "• Local only"
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 3.dp)
-            .testTag("gemini_overlay_status"),
-        shape = RoundedCornerShape(8.dp),
-        color = QxNavyCard,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isActiveLine) accent.copy(alpha = 0.45f) else QxBorderSubtle,
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 9.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(accent),
-            )
-            Text(
-                text = prefix,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 9.sp,
-                color = accent,
-                maxLines = 1,
-            )
-            Text(
-                text = detail,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 9.sp,
-                color = if (isWarningStatus) QxAmber else QxTextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
 private fun IndicatorOverlayStatusBar(
     indicatorSummary: String,
 ) {
@@ -939,8 +857,8 @@ private fun OverlayScanningView(
         isScreenMode && stepIndex == 1 -> "Detecting green/red chart candles..."
         isScreenMode -> "Evaluating trend, zone & screen signal..."
         stepIndex == 0 -> "Checking screen chart capture..."
-        stepIndex == 1 -> "Fetching fallback live candles (EURJPY=X)..."
-        else -> "Computing EMA 9/20/50, RSI(14) & S/R..."
+        stepIndex == 1 -> "Detecting green/red chart candles..."
+        else -> "Evaluating trend, S/R, pattern & local confluence..."
     }
 
     Column(
@@ -1047,7 +965,7 @@ private fun OverlayResultView(
         val badgeText = when (signal.source) {
             AnalysisSource.SCREEN_ANALYSIS -> "SCREEN ANALYSIS"
             AnalysisSource.LIVE_DATA -> "LIVE DATA"
-            AnalysisSource.UNAVAILABLE -> "NO LIVE DATA"
+            AnalysisSource.UNAVAILABLE -> "UNAVAILABLE"
         }
 
         Row(
@@ -1191,7 +1109,7 @@ private fun OverlayResultView(
             }
         }
 
-        // Explicit screen failure banner when falling back to live data
+        // Explicit screen failure banner when screen capture is unavailable
         signal.screenFailureReason?.let { failureReason ->
             Surface(
                 modifier = Modifier
@@ -1398,7 +1316,7 @@ private fun OverlayResultView(
             }
         }
 
-        // Indicator telemetry row if live fallback was used
+        // Indicator telemetry row when indicator values are available
         signal.indicators?.let { ind ->
             Text(
                 text = "EMA9 ${SignalAnalyzer.formatPrice(ind.ema9)}  •  EMA20 ${SignalAnalyzer.formatPrice(ind.ema20)}  •  RSI ${String.format(Locale.US, "%.1f", ind.rsi14)}",

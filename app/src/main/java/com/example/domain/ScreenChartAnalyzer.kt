@@ -62,6 +62,7 @@ object ScreenChartAnalyzer {
         detectedPairLabel: String,
         hasRoundNumberLevel: Boolean = false,
         nowMillis: Long = System.currentTimeMillis(),
+        indicatorSnapshot: LiveIndicatorSnapshot? = null,
     ): ScreenChartOutcome {
         val w = bitmap.width
         val h = bitmap.height
@@ -100,6 +101,7 @@ object ScreenChartAnalyzer {
             detectedPairLabel = detectedPairLabel,
             hasRoundNumberLevel = hasRoundNumberLevel,
             nowMillis = nowMillis,
+            indicatorSnapshot = indicatorSnapshot,
         )
     }
 
@@ -151,6 +153,7 @@ object ScreenChartAnalyzer {
         hasRoundNumberLevel: Boolean = false,
         nowMillis: Long = System.currentTimeMillis(),
         @Suppress("UNUSED_PARAMETER") assumeLastCandleForming: Boolean = true,
+        indicatorSnapshot: LiveIndicatorSnapshot? = null,
     ): ScreenChartOutcome {
         if (pixels.size < cropW * cropH || cropW < 20 || cropH < 20) {
             return ScreenChartOutcome.Success(
@@ -300,9 +303,27 @@ object ScreenChartAnalyzer {
             nearResistance = nearResistance,
             nearSupport = nearSupport,
             patternMatch = patternMatch,
+            indicatorSnapshot = usableIndicatorSnapshot(indicatorSnapshot, detectedPairLabel),
             nowMillis = nowMillis,
         )
         return ScreenChartOutcome.Success(signal)
+    }
+
+    private fun usableIndicatorSnapshot(
+        snapshot: LiveIndicatorSnapshot?,
+        detectedPairLabel: String,
+    ): LiveIndicatorSnapshot? {
+        if (snapshot == null || !snapshot.hasAnyIndicator) return null
+        val snapPair = snapshot.pairLabel?.trim()?.takeIf {
+            it.isNotEmpty() && !it.startsWith("Unknown", ignoreCase = true)
+        }
+        val detPair = detectedPairLabel.trim().takeIf {
+            it.isNotEmpty() && !it.startsWith("Unknown", ignoreCase = true)
+        }
+        if (snapPair != null && detPair != null && !snapPair.equals(detPair, ignoreCase = true)) {
+            return null
+        }
+        return snapshot
     }
 
     private fun extractCandleClusters(
@@ -485,11 +506,12 @@ object ScreenChartAnalyzer {
         nearResistance: Boolean,
         nearSupport: Boolean,
         patternMatch: PatternMatchResult?,
+        indicatorSnapshot: LiveIndicatorSnapshot? = null,
         nowMillis: Long,
     ): SignalResult {
         val enterAt = SignalAnalyzer.nextMinuteOpenMillis(nowMillis)
         val endsAt = enterAt + 60_000L
-        val zoneSummary = "${trend.label} • ${zone.label} (${totalClosedCount} closed)"
+        val baseZoneSummary = "${trend.label} • ${zone.label} (${totalClosedCount} closed)"
 
         val spanY = (closedWindow.maxOf { it.wickBottomY } - closedWindow.minOf { it.wickTopY })
             .coerceAtLeast(12)
@@ -571,42 +593,61 @@ object ScreenChartAnalyzer {
             )
         }
 
-        // Check (c): Last 3 closed candles (wicks, bodies, patterns)
-        val patternCheck = buildLast3ClosedPatternCheck(richClosed.takeLast(3), patternMatch)
-
-        // Check (d): Indicators (local pixel engine cannot read RSI/EMA/MACD text/lines; NEVER compute/invent)
-        val indicatorCheck = SignalCheckResult(
-            id = CheckId.INDICATORS,
-            vote = CheckVote.UNAVAILABLE,
-            strongDisagree = false,
-            reasonBn = SignalRuleGate.MSG_INDICATOR_UNAVAILABLE_BN,
+        // Evaluate exact local 3-factor confluence (real EMA9/21, real RSI14, last closed candle >60% body ratio)
+        val confluence = LocalConfluenceScorer.evaluate(
+            ema9 = indicatorSnapshot?.ema9,
+            ema21 = indicatorSnapshot?.ema21,
+            rsi14 = indicatorSnapshot?.rsi14,
+            lastClosedIsGreen = lastClosed.color == ExtractedCandleColor.GREEN,
+            lastClosedBodyHeightPx = lastClosed.bodyHeight,
+            lastClosedTotalRangePx = lastClosed.totalHeight,
         )
+        val zoneSummary = if (confluence.hasFullIndicatorInputs) {
+            "$baseZoneSummary • Score U${confluence.upScore}/D${confluence.downScore}"
+        } else {
+            baseZoneSummary
+        }
+
+        // Check (c): Last 3 closed candles (wicks, bodies, patterns) + last closed body >60% check
+        val patternCheck = buildLast3ClosedPatternCheck(
+            last3 = richClosed.takeLast(3),
+            patternMatch = patternMatch,
+            lastCandleBodyCheck = confluence.lastCandleCheck,
+        )
+
+        // Check (d): Real derived EMA9/21 & RSI14 from closed OCR prices only (else 'দেখা যাচ্ছে না')
+        val indicatorCheck = confluence.indicatorCheck
 
         val orderedChecks = listOf(trendCheck, srCheck, patternCheck, indicatorCheck)
 
-        // Proposed direction from check consensus or matched pattern (still strictly gated by SignalRuleGate)
+        // Proposed direction from check consensus, confluence score (>=3), or matched pattern
         val callVotes = orderedChecks.count { it.vote == CheckVote.CALL }
         val putVotes = orderedChecks.count { it.vote == CheckVote.PUT }
         val proposedDirection = when {
             patternMatch != null && patternMatch.direction != SignalDirection.WAIT -> patternMatch.direction
+            confluence.direction != SignalDirection.WAIT -> confluence.direction
             callVotes >= SignalRuleGate.MIN_AGREEING_CHECKS -> SignalDirection.CALL
             putVotes >= SignalRuleGate.MIN_AGREEING_CHECKS -> SignalDirection.PUT
             else -> SignalDirection.WAIT
         }
 
         val rawConfidence = when {
-            patternMatch != null && patternMatch.direction == proposedDirection ->
-                patternMatch.confidence.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
+            patternMatch != null && patternMatch.direction == proposedDirection -> {
+                var base = patternMatch.confidence
+                if (confluence.direction == proposedDirection) base += 4
+                base.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
+            }
             proposedDirection != SignalDirection.WAIT -> {
                 var base = 64
-                if (callVotes == 3 || putVotes == 3) base += 6
+                if (callVotes >= 3 || putVotes >= 3) base += 6
+                if (callVotes == 4 || putVotes == 4) base += 6
                 if (lastClosed.isMarubozu || lastClosed.isEngulfing) base += 4
                 base.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
             }
             else -> 0
         }
 
-        // For strict S/R checking: only mark trend check strongDisagree against OPPOSITE direction
+        // For strict checks: mark strongDisagree only when a check strongly opposes proposedDirection
         val gateChecks = orderedChecks.map { check ->
             when (check.id) {
                 CheckId.TREND -> {
@@ -617,6 +658,11 @@ object ScreenChartAnalyzer {
                 CheckId.SUPPORT_RESISTANCE -> {
                     val strongOpp = (nearResistance && proposedDirection == SignalDirection.CALL) ||
                         (nearSupport && proposedDirection == SignalDirection.PUT)
+                    check.copy(strongDisagree = strongOpp)
+                }
+                CheckId.INDICATORS -> {
+                    val strongOpp = (proposedDirection == SignalDirection.CALL && check.vote == CheckVote.PUT && check.strongDisagree) ||
+                        (proposedDirection == SignalDirection.PUT && check.vote == CheckVote.CALL && check.strongDisagree)
                     check.copy(strongDisagree = strongOpp)
                 }
                 else -> check
@@ -679,6 +725,7 @@ object ScreenChartAnalyzer {
     private fun buildLast3ClosedPatternCheck(
         last3: List<RichChartCandle>,
         patternMatch: PatternMatchResult?,
+        lastCandleBodyCheck: ConfluenceCheckDetail? = null,
     ): SignalCheckResult {
         if (last3.isEmpty()) {
             return SignalCheckResult(
@@ -715,18 +762,22 @@ object ScreenChartAnalyzer {
             c0.isShootingStar -> CheckVote.PUT
             c0.isMarubozu || c0.isEngulfing ->
                 if (c0.color == ExtractedCandleColor.GREEN) CheckVote.CALL else CheckVote.PUT
+            lastCandleBodyCheck?.vote == ConfluenceVote.UP -> CheckVote.CALL
+            lastCandleBodyCheck?.vote == ConfluenceVote.DOWN -> CheckVote.PUT
             c0.color == ExtractedCandleColor.GREEN && c1?.color == ExtractedCandleColor.GREEN -> CheckVote.CALL
             c0.color == ExtractedCandleColor.RED && c1?.color == ExtractedCandleColor.RED -> CheckVote.PUT
-            c0.color == ExtractedCandleColor.GREEN && c0.bodyHeight > c0.upperWick -> CheckVote.CALL
-            c0.color == ExtractedCandleColor.RED && c0.bodyHeight > c0.lowerWick -> CheckVote.PUT
             else -> CheckVote.NEUTRAL
         }
 
         val patternTag = patternMatch?.patternName?.takeIf { it.isNotBlank() && it != "None matched" }
+        val bodySuffix = lastCandleBodyCheck
+            ?.takeIf { it.vote != ConfluenceVote.UNAVAILABLE }
+            ?.let { " • ${it.reasonBn}" }
+            .orEmpty()
         val reasonBn = if (patternTag != null) {
-            "[$seq] $wickDesc ($patternTag)"
+            "[$seq] $wickDesc ($patternTag)$bodySuffix"
         } else {
-            "[$seq] $wickDesc"
+            "[$seq] $wickDesc$bodySuffix"
         }
 
         return SignalCheckResult(

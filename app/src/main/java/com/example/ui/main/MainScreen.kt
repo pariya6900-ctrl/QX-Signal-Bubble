@@ -29,21 +29,16 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,8 +47,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -74,8 +67,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,14 +103,6 @@ fun MainScreen(
     isAutoModeEnabled: Boolean = false,
     isVoiceEnabled: Boolean = true,
     selectedTimeframe: CandleTimeframe = CandleTimeframe.DEFAULT,
-    isGeminiEnabled: Boolean = false,
-    hasGeminiApiKey: Boolean = false,
-    geminiMaskedKey: String? = null,
-    geminiStatusText: String = "OFF",
-    isOpenRouterEnabled: Boolean = false,
-    hasOpenRouterApiKey: Boolean = false,
-    openRouterMaskedKey: String? = null,
-    openRouterStatusText: String = "OFF",
     permissions: PermissionUiState,
     screenConsentStatus: ScreenConsentStatus,
     lastSignal: SignalResult?,
@@ -133,12 +116,6 @@ fun MainScreen(
     onToggleAutoMode: (Boolean) -> Unit = {},
     onToggleVoice: (Boolean) -> Unit = {},
     onSelectTimeframe: (CandleTimeframe) -> Unit = {},
-    onToggleGemini: (Boolean) -> Unit = {},
-    onSaveGeminiKey: (String) -> Boolean = { false },
-    onClearGeminiKey: () -> Unit = {},
-    onToggleOpenRouter: (Boolean) -> Unit = {},
-    onSaveOpenRouterKey: (String) -> Boolean = { false },
-    onClearOpenRouterKey: () -> Unit = {},
     onMarkHistoryOutcome: (String, SignalOutcomeMark) -> Unit = { _, _ -> },
 ) {
     Scaffold(
@@ -195,26 +172,6 @@ fun MainScreen(
                     onToggleAutoMode = onToggleAutoMode,
                     onToggleVoice = onToggleVoice,
                     onSelectTimeframe = onSelectTimeframe,
-                )
-
-                GeminiSettingsCard(
-                    isGeminiEnabled = isGeminiEnabled,
-                    hasGeminiApiKey = hasGeminiApiKey,
-                    geminiMaskedKey = geminiMaskedKey,
-                    geminiStatusText = geminiStatusText,
-                    onToggleGemini = onToggleGemini,
-                    onSaveGeminiKey = onSaveGeminiKey,
-                    onClearGeminiKey = onClearGeminiKey,
-                )
-
-                OpenRouterSettingsCard(
-                    isOpenRouterEnabled = isOpenRouterEnabled,
-                    hasOpenRouterApiKey = hasOpenRouterApiKey,
-                    openRouterMaskedKey = openRouterMaskedKey,
-                    openRouterStatusText = openRouterStatusText,
-                    onToggleOpenRouter = onToggleOpenRouter,
-                    onSaveOpenRouterKey = onSaveOpenRouterKey,
-                    onClearOpenRouterKey = onClearOpenRouterKey,
                 )
 
                 PrimaryControlSection(
@@ -929,407 +886,6 @@ private fun AutoModeCard(
 }
 
 @Composable
-private fun GeminiSettingsCard(
-    isGeminiEnabled: Boolean,
-    hasGeminiApiKey: Boolean,
-    geminiMaskedKey: String?,
-    geminiStatusText: String,
-    onToggleGemini: (Boolean) -> Unit,
-    onSaveGeminiKey: (String) -> Boolean,
-    onClearGeminiKey: () -> Unit,
-) {
-    val statusDisplayText = if (
-        geminiStatusText.startsWith("OPENROUTER •") || geminiStatusText.startsWith("AI:")
-    ) {
-        geminiStatusText
-    } else {
-        "Gemini: ${if (isGeminiEnabled) "ON" else "OFF"} • $geminiStatusText"
-    }
-
-    AiProviderSettingsCard(
-        tagPrefix = "gemini",
-        cardTestTag = "gemini_settings_card",
-        providerBadge = if (isGeminiEnabled) "GEMINI: ON" else "GEMINI: OFF",
-        title = stringResource(R.string.gemini_card_title),
-        description = stringResource(R.string.gemini_card_desc),
-        toggleLabel = stringResource(R.string.gemini_toggle_label),
-        toggleHint = stringResource(R.string.gemini_toggle_hint),
-        inputLabel = stringResource(R.string.gemini_key_input_label),
-        inputPlaceholder = stringResource(R.string.gemini_key_input_placeholder),
-        replacePlaceholder = stringResource(R.string.gemini_key_replace_placeholder),
-        savedKeyPrefixText = if (hasGeminiApiKey && !geminiMaskedKey.isNullOrEmpty()) {
-            stringResource(R.string.gemini_saved_key_prefix, geminiMaskedKey)
-        } else {
-            stringResource(R.string.gemini_no_key_saved)
-        },
-        localOnlyNote = stringResource(R.string.gemini_local_only_note),
-        statusDisplayText = statusDisplayText,
-        rawStatusText = geminiStatusText,
-        isEnabled = isGeminiEnabled,
-        hasApiKey = hasGeminiApiKey,
-        onToggle = onToggleGemini,
-        onSaveKey = onSaveGeminiKey,
-        onClearKey = onClearGeminiKey,
-        emptySaveFeedback = "Paste a Gemini API key before saving.",
-    )
-}
-
-@Composable
-private fun OpenRouterSettingsCard(
-    isOpenRouterEnabled: Boolean,
-    hasOpenRouterApiKey: Boolean,
-    openRouterMaskedKey: String?,
-    openRouterStatusText: String,
-    onToggleOpenRouter: (Boolean) -> Unit,
-    onSaveOpenRouterKey: (String) -> Boolean,
-    onClearOpenRouterKey: () -> Unit,
-) {
-    AiProviderSettingsCard(
-        tagPrefix = "openrouter",
-        cardTestTag = "openrouter_settings_card",
-        providerBadge = if (isOpenRouterEnabled) "OPENROUTER: ON" else "OPENROUTER: OFF",
-        title = stringResource(R.string.openrouter_card_title),
-        description = stringResource(R.string.openrouter_card_desc),
-        toggleLabel = stringResource(R.string.openrouter_toggle_label),
-        toggleHint = stringResource(R.string.openrouter_toggle_hint),
-        inputLabel = stringResource(R.string.openrouter_key_input_label),
-        inputPlaceholder = stringResource(R.string.openrouter_key_input_placeholder),
-        replacePlaceholder = stringResource(R.string.openrouter_key_replace_placeholder),
-        savedKeyPrefixText = if (hasOpenRouterApiKey && !openRouterMaskedKey.isNullOrEmpty()) {
-            stringResource(R.string.gemini_saved_key_prefix, openRouterMaskedKey)
-        } else {
-            stringResource(R.string.gemini_no_key_saved)
-        },
-        localOnlyNote = stringResource(R.string.openrouter_local_only_note),
-        statusDisplayText = "OpenRouter: ${if (isOpenRouterEnabled) "ON" else "OFF"} • $openRouterStatusText",
-        rawStatusText = openRouterStatusText,
-        isEnabled = isOpenRouterEnabled,
-        hasApiKey = hasOpenRouterApiKey,
-        onToggle = onToggleOpenRouter,
-        onSaveKey = onSaveOpenRouterKey,
-        onClearKey = onClearOpenRouterKey,
-        emptySaveFeedback = "Paste an OpenRouter API key before saving.",
-    )
-}
-
-@Composable
-private fun AiProviderSettingsCard(
-    tagPrefix: String,
-    cardTestTag: String,
-    providerBadge: String,
-    title: String,
-    description: String,
-    toggleLabel: String,
-    toggleHint: String,
-    inputLabel: String,
-    inputPlaceholder: String,
-    replacePlaceholder: String,
-    savedKeyPrefixText: String,
-    localOnlyNote: String,
-    statusDisplayText: String,
-    rawStatusText: String,
-    isEnabled: Boolean,
-    hasApiKey: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onSaveKey: (String) -> Boolean,
-    onClearKey: () -> Unit,
-    emptySaveFeedback: String,
-) {
-    var keyInput by remember { mutableStateOf("") }
-    var showKeyText by remember { mutableStateOf(false) }
-    var feedbackMessage by remember { mutableStateOf<String?>(null) }
-
-    val isWarningStatus = (isEnabled || rawStatusText.startsWith("AI:")) &&
-        com.example.domain.AiProviderStatusFormatter.isWarningStatusText(rawStatusText)
-    val accentColor = when {
-        !isEnabled -> QxTextSecondary
-        isWarningStatus -> QxAmber
-        else -> QxCyan
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(cardTestTag),
-        shape = RoundedCornerShape(18.dp),
-        color = QxNavySurface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isEnabled) accentColor.copy(alpha = 0.5f) else QxBorderSubtle,
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = QxTextPrimary,
-                    )
-                }
-
-                Surface(
-                    color = accentColor.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text(
-                        text = providerBadge,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 10.sp,
-                        color = accentColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
-
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = QxTextSecondary,
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = toggleLabel,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = QxTextPrimary,
-                    )
-                    Text(
-                        text = toggleHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = QxTextSecondary,
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Switch(
-                    checked = isEnabled,
-                    onCheckedChange = onToggle,
-                    modifier = Modifier.testTag("${tagPrefix}_switch"),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = QxNavyDeep,
-                        checkedTrackColor = QxCyan,
-                        uncheckedThumbColor = QxTextSecondary,
-                        uncheckedTrackColor = QxNavyCard,
-                        uncheckedBorderColor = QxBorderSubtle,
-                    ),
-                )
-            }
-
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("${tagPrefix}_status_banner"),
-                shape = RoundedCornerShape(10.dp),
-                color = QxNavyCard,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (isWarningStatus) QxAmber.copy(alpha = 0.55f) else QxBorderSubtle,
-                ),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = statusDisplayText,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        color = if (isWarningStatus) QxAmber else if (isEnabled) QxCyan else QxTextSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("${tagPrefix}_status_text"),
-                    )
-                    Text(
-                        text = savedKeyPrefixText,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.sp,
-                        color = if (hasApiKey) QxGreen else QxTextMuted,
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = keyInput,
-                onValueChange = {
-                    keyInput = it
-                    feedbackMessage = null
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("${tagPrefix}_api_key_input"),
-                singleLine = true,
-                label = {
-                    Text(text = inputLabel)
-                },
-                placeholder = {
-                    Text(text = if (hasApiKey) replacePlaceholder else inputPlaceholder)
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Key,
-                        contentDescription = null,
-                        tint = QxCyan,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                trailingIcon = {
-                    IconButton(
-                        onClick = { showKeyText = !showKeyText },
-                        modifier = Modifier.testTag("${tagPrefix}_key_visibility_toggle"),
-                    ) {
-                        Icon(
-                            imageVector = if (showKeyText) {
-                                Icons.Rounded.VisibilityOff
-                            } else {
-                                Icons.Rounded.Visibility
-                            },
-                            contentDescription = if (showKeyText) {
-                                stringResource(R.string.gemini_hide_key)
-                            } else {
-                                stringResource(R.string.gemini_show_key)
-                            },
-                            tint = QxTextSecondary,
-                        )
-                    }
-                },
-                visualTransformation = if (showKeyText) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = QxCyan,
-                    unfocusedBorderColor = QxBorderSubtle,
-                    focusedTextColor = QxTextPrimary,
-                    unfocusedTextColor = QxTextPrimary,
-                    focusedLabelColor = QxCyan,
-                    unfocusedLabelColor = QxTextSecondary,
-                    focusedPlaceholderColor = QxTextMuted,
-                    unfocusedPlaceholderColor = QxTextMuted,
-                    cursorColor = QxCyan,
-                    focusedContainerColor = QxNavyCard,
-                    unfocusedContainerColor = QxNavyCard,
-                ),
-            )
-
-            feedbackMessage?.let { message ->
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = QxCyan,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Button(
-                    onClick = {
-                        val saved = onSaveKey(keyInput)
-                        if (saved) {
-                            keyInput = ""
-                            showKeyText = false
-                            feedbackMessage = "API key saved privately on this device."
-                        } else {
-                            feedbackMessage = emptySaveFeedback
-                        }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("${tagPrefix}_save_button"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = QxCyan,
-                        contentColor = QxNavyDeep,
-                    ),
-                ) {
-                    Text(
-                        text = stringResource(R.string.gemini_save_key),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        onClearKey()
-                        keyInput = ""
-                        showKeyText = false
-                        feedbackMessage = if (hasApiKey) {
-                            "Saved API key cleared from this device."
-                        } else {
-                            "No saved API key to clear."
-                        }
-                    },
-                    enabled = hasApiKey || keyInput.isNotEmpty(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("${tagPrefix}_clear_button"),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (hasApiKey || keyInput.isNotEmpty()) {
-                            QxRed.copy(alpha = 0.7f)
-                        } else {
-                            QxBorderSubtle
-                        },
-                    ),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = QxRed,
-                        disabledContentColor = QxTextMuted,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.gemini_clear_key),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
-
-            Text(
-                text = localOnlyNote,
-                style = MaterialTheme.typography.bodySmall,
-                color = QxTextMuted,
-            )
-        }
-    }
-}
-
-@Composable
 private fun LastSignalSummaryCard(signal: SignalResult) {
     val accent = when (signal.direction) {
         SignalDirection.CALL -> QxGreen
@@ -1339,7 +895,7 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
     val sourceLabel = when (signal.source) {
         AnalysisSource.SCREEN_ANALYSIS -> "SCREEN ANALYSIS"
         AnalysisSource.LIVE_DATA -> "LIVE DATA"
-        AnalysisSource.UNAVAILABLE -> "NO LIVE DATA"
+        AnalysisSource.UNAVAILABLE -> "UNAVAILABLE"
     }
     val sourceColor = when (signal.source) {
         AnalysisSource.SCREEN_ANALYSIS -> QxCyan

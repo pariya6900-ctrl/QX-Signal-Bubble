@@ -1,6 +1,5 @@
 package com.example.domain
 
-import com.example.data.YahooFinanceClient
 import com.example.model.AnalysisSource
 import com.example.model.Candle
 import com.example.model.IndicatorSnapshot
@@ -24,13 +23,13 @@ object SignalAnalyzer {
     ): SignalResult {
         val enterAt = nextMinuteOpenMillis(nowMillis)
         val reasons = buildList {
-            add("Live data unavailable")
+            add("স্ক্রিন ক্যাপচার বা চার্ট ডেটা পাওয়া যায়নি")
             if (!detail.isNullOrBlank()) {
                 add(detail)
             }
         }
         return SignalResult(
-            detectedPairLabel = "${YahooFinanceClient.FIXED_FALLBACK_PAIR_LABEL} (Live Fallback)",
+            detectedPairLabel = PairOcrDetector.UNKNOWN_PAIR_LABEL,
             direction = SignalDirection.WAIT,
             confidencePercent = 0,
             signalTimeMillis = nowMillis,
@@ -105,7 +104,7 @@ object SignalAnalyzer {
 
         val enterAt = nextMinuteOpenMillis(nowMillis)
         val endsAt = enterAt + 60_000L
-        val pairLabel = "${YahooFinanceClient.FIXED_FALLBACK_PAIR_LABEL} (Live Fallback)"
+        val pairLabel = PairOcrDetector.UNKNOWN_PAIR_LABEL
 
         if (abs(price - ema9Now) < price * 1e-7) {
             return SignalResult(
