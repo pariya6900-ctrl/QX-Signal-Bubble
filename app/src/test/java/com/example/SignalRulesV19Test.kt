@@ -75,10 +75,11 @@ class SignalRulesV19Test {
         assertTrue(outcome is ScreenChartOutcome.Success)
         val signal = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(20, signal.visibleClosedCandleCount)
-        assertEquals(SignalDirection.CALL, signal.direction)
-        assertTrue(signal.confidencePercent in 50..85)
+        // Linear rising chart gives RSI14 = 100.0 and lacks EMA21, so Python score < 3 -> WAIT while passing the 20-candle gate
+        assertEquals(SignalDirection.WAIT, signal.direction)
         assertTrue(signal.failedReasons.none { it.contains("২০টি ক্যান্ডেল") })
         assertEquals(4, signal.checkReasonsBn.size)
+        assertTrue(signal.gateSummaryBn?.contains("Python স্কোর:") == true)
     }
 
     @Test
@@ -140,6 +141,7 @@ class SignalRulesV19Test {
         val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "EUR/USD (OTC)")
         assertTrue(outcome is ScreenChartOutcome.Success)
         val signal = (outcome as ScreenChartOutcome.Success).signal
+        // Early red anchor drop + 31 rising candles places local RSI14 in 50..70 -> Python score UP 3/3 -> CALL
         assertEquals(SignalDirection.CALL, signal.direction)
         assertTrue(signal.confidencePercent in 50..85)
         assertTrue((signal.visibleClosedCandleCount ?: 0) >= 20)
@@ -151,6 +153,11 @@ class SignalRulesV19Test {
         assertTrue(signal.checkReasonsBn[3].contains("EMA9"))
         assertTrue(signal.checkReasonsBn[3].contains("RSI14"))
         assertTrue(signal.checkReasonsBn[3].contains("স্থানীয় হিসাব"))
+        assertTrue(
+            "Expected UP 3/3 in '${signal.gateSummaryBn}' (ind='${signal.checkReasonsBn[3]}')",
+            signal.gateSummaryBn?.contains("Python স্কোর: UP 3/3") == true,
+        )
+        assertTrue(signal.gateSummaryBn?.contains("4টি উপলব্ধ") == true)
     }
 
     // --- 2. Strict Rule Gate: >=3 agreeing, no strong disagree, S/R block, unclear image ---
@@ -178,11 +185,11 @@ class SignalRulesV19Test {
         assertEquals(1, blockedLowAgree.unavailableCount)
         assertEquals(2, blockedLowAgree.upAgreeCount)
         assertEquals(0, blockedLowAgree.downAgreeCount)
-        assertTrue("Expected available-only denominator /৩ in '${blockedLowAgree.blockedReasonBn}'",
-            blockedLowAgree.blockedReasonBn?.contains("UP ২/৩") == true)
-        assertTrue(blockedLowAgree.blockedReasonBn?.contains("অনুপলব্ধ ১টি") == true)
-        assertTrue(blockedLowAgree.summaryBn.contains("উপলব্ধ ৩ টি চেক"))
-        assertTrue(blockedLowAgree.summaryBn.contains("অনুপলব্ধ: ১ টি"))
+        assertTrue("Expected available-only denominator /3 in '${blockedLowAgree.blockedReasonBn}'",
+            blockedLowAgree.blockedReasonBn?.contains("UP 2/3") == true)
+        assertTrue(blockedLowAgree.blockedReasonBn?.contains("অনুপলব্ধ 1টি") == true)
+        assertTrue(blockedLowAgree.summaryBn.contains("চেক গণনা (3টি উপলব্ধ): UP 2, DOWN 0, নিরপেক্ষ 1"))
+        assertTrue(blockedLowAgree.summaryBn.contains("অনুপলব্ধ 1টি"))
 
         val threeAgreeOneStrongOpp = listOf(
             SignalCheckResult(CheckId.TREND, CheckVote.CALL, false, "আপট্রেন্ড"),
@@ -223,14 +230,14 @@ class SignalRulesV19Test {
     }
 
     @Test
-    fun ruleGate_strictlyBlocksCallNearResistanceAndPutNearSupport() {
+    fun ruleGate_score3NearResistanceAndSupport_returnsSignalWithPullbackWarning() {
         val callChecks = listOf(
             SignalCheckResult(CheckId.TREND, CheckVote.CALL, false, "আপট্রেন্ড"),
-            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.CALL, false, "resistance কাছে"),
+            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.NEUTRAL, false, "resistance কাছে"),
             SignalCheckResult(CheckId.PATTERN_3_CANDLE, CheckVote.CALL, false, "marubozu"),
             SignalCheckResult(CheckId.INDICATORS, CheckVote.CALL, false, "EMA উপরে"),
         )
-        val resBlocked = SignalRuleGate.evaluate(
+        val resWarned = SignalRuleGate.evaluate(
             visibleClosedCandles = 40,
             isChartClear = true,
             nearResistance = true,
@@ -238,17 +245,22 @@ class SignalRulesV19Test {
             checks = callChecks,
             proposedDirection = SignalDirection.CALL,
             proposedConfidence = 80,
+            pythonUpScore = 3,
+            pythonDownScore = 0,
         )
-        assertEquals(SignalDirection.WAIT, resBlocked.direction)
-        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN, resBlocked.proximityWarningBn)
+        assertEquals(SignalDirection.CALL, resWarned.direction)
+        assertEquals(76, resWarned.confidencePercent)
+        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_WARN_BN, resWarned.proximityWarningBn)
+        assertTrue(resWarned.summaryBn.contains("Python স্কোর: UP 3/3"))
+        assertTrue(resWarned.summaryBn.contains("resistance সতর্কতা"))
 
         val putChecks = listOf(
             SignalCheckResult(CheckId.TREND, CheckVote.PUT, false, "ডাউনট্রেন্ড"),
-            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.PUT, false, "support কাছে"),
+            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.NEUTRAL, false, "support কাছে"),
             SignalCheckResult(CheckId.PATTERN_3_CANDLE, CheckVote.PUT, false, "marubozu"),
             SignalCheckResult(CheckId.INDICATORS, CheckVote.PUT, false, "EMA নিচে"),
         )
-        val supBlocked = SignalRuleGate.evaluate(
+        val supWarned = SignalRuleGate.evaluate(
             visibleClosedCandles = 40,
             isChartClear = true,
             nearResistance = false,
@@ -256,9 +268,14 @@ class SignalRulesV19Test {
             checks = putChecks,
             proposedDirection = SignalDirection.PUT,
             proposedConfidence = 80,
+            pythonUpScore = 0,
+            pythonDownScore = 3,
         )
-        assertEquals(SignalDirection.WAIT, supBlocked.direction)
-        assertEquals(SignalRuleGate.MSG_SUPPORT_PULLBACK_BN, supBlocked.proximityWarningBn)
+        assertEquals(SignalDirection.PUT, supWarned.direction)
+        assertEquals(76, supWarned.confidencePercent)
+        assertEquals(SignalRuleGate.MSG_SUPPORT_PULLBACK_WARN_BN, supWarned.proximityWarningBn)
+        assertTrue(supWarned.summaryBn.contains("Python স্কোর: DOWN 3/3"))
+        assertTrue(supWarned.summaryBn.contains("support সতর্কতা"))
     }
 
     @Test

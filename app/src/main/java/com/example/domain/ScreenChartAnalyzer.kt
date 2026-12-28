@@ -618,7 +618,7 @@ object ScreenChartAnalyzer {
             )
         }
 
-        // Check (b): Support / Resistance
+        // Check (b): Support / Resistance (warning only — never blocks Python score 3)
         val lastClosed = richClosed.last()
         val srCheck = when {
             nearResistance -> {
@@ -627,11 +627,11 @@ object ScreenChartAnalyzer {
                 SignalCheckResult(
                     id = CheckId.SUPPORT_RESISTANCE,
                     vote = if (upperRejected) CheckVote.PUT else CheckVote.NEUTRAL,
-                    strongDisagree = true,
+                    strongDisagree = false,
                     reasonBn = if (upperRejected) {
-                        "resistance থেকে rejection"
+                        "resistance থেকে rejection — সতর্ক থাকুন"
                     } else {
-                        SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN
+                        SignalRuleGate.MSG_RESISTANCE_PULLBACK_WARN_BN
                     },
                 )
             }
@@ -641,11 +641,11 @@ object ScreenChartAnalyzer {
                 SignalCheckResult(
                     id = CheckId.SUPPORT_RESISTANCE,
                     vote = if (lowerRejected) CheckVote.CALL else CheckVote.NEUTRAL,
-                    strongDisagree = true,
+                    strongDisagree = false,
                     reasonBn = if (lowerRejected) {
-                        "support থেকে bounce"
+                        "support থেকে bounce — সতর্ক থাকুন"
                     } else {
-                        SignalRuleGate.MSG_SUPPORT_PULLBACK_BN
+                        SignalRuleGate.MSG_SUPPORT_PULLBACK_WARN_BN
                     },
                 )
             }
@@ -669,7 +669,7 @@ object ScreenChartAnalyzer {
             )
         }
 
-        // Evaluate local confluence (EMA9/21, RSI14, MACD12/26/9, last closed candle >60% body ratio)
+        // Evaluate local confluence (EMA9/21, RSI14, last closed candle >60% body ratio, plus MACD info)
         val confluence = LocalConfluenceScorer.evaluate(
             ema9 = indicatorSnapshot?.ema9,
             ema21 = indicatorSnapshot?.ema21,
@@ -681,11 +681,7 @@ object ScreenChartAnalyzer {
             isFromExtractedCandles = indicatorsFromExtractedCandles,
             closeCount = indicatorSnapshot?.closeCount ?: totalClosedCount,
         )
-        val zoneSummary = if (confluence.hasFullIndicatorInputs) {
-            "$baseZoneSummary • Score U${confluence.upScore}/D${confluence.downScore}"
-        } else {
-            baseZoneSummary
-        }
+        val zoneSummary = "$baseZoneSummary • Python U${confluence.upScore}/D${confluence.downScore}"
 
         // Check (c): Last 3 closed candles (wicks, bodies, patterns) + last closed body >60% check
         val patternCheck = buildLast3ClosedPatternCheck(
@@ -699,68 +695,55 @@ object ScreenChartAnalyzer {
 
         val orderedChecks = listOf(trendCheck, srCheck, patternCheck, indicatorCheck)
 
-        // Proposed direction from check consensus, confluence score (>=3), or matched pattern
+        // Decisive Python 3-factor score:
+        // score_up >= 3 -> CALL (UP), score_down >= 3 -> PUT (DOWN), else WAIT.
+        val proposedDirection = confluence.direction
+
         val callVotes = orderedChecks.count { it.vote == CheckVote.CALL }
         val putVotes = orderedChecks.count { it.vote == CheckVote.PUT }
-        val proposedDirection = when {
-            patternMatch != null && patternMatch.direction != SignalDirection.WAIT -> patternMatch.direction
-            confluence.direction != SignalDirection.WAIT -> confluence.direction
-            callVotes >= SignalRuleGate.MIN_AGREEING_CHECKS -> SignalDirection.CALL
-            putVotes >= SignalRuleGate.MIN_AGREEING_CHECKS -> SignalDirection.PUT
-            else -> SignalDirection.WAIT
-        }
-
-        val rawConfidence = when {
-            patternMatch != null && patternMatch.direction == proposedDirection -> {
-                var base = patternMatch.confidence
-                if (confluence.direction == proposedDirection) base += 4
+        val rawConfidence = when (proposedDirection) {
+            SignalDirection.CALL, SignalDirection.PUT -> {
+                var base = 68
+                if (patternMatch != null && patternMatch.direction == proposedDirection) base += 6
+                if ((proposedDirection == SignalDirection.CALL && callVotes >= 3) ||
+                    (proposedDirection == SignalDirection.PUT && putVotes >= 3)
+                ) {
+                    base += 5
+                }
+                if (lastClosed.isMarubozu || lastClosed.isEngulfing) base += 3
                 base.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
             }
-            proposedDirection != SignalDirection.WAIT -> {
-                var base = 64
-                if (callVotes >= 3 || putVotes >= 3) base += 6
-                if (callVotes == 4 || putVotes == 4) base += 6
-                if (lastClosed.isMarubozu || lastClosed.isEngulfing) base += 4
-                base.coerceIn(MIN_SCREEN_CONFIDENCE, MAX_SCREEN_CONFIDENCE)
-            }
-            else -> 0
+            SignalDirection.WAIT -> 0
         }
 
-        // For strict checks: mark strongDisagree only when a check strongly opposes proposedDirection
-        val gateChecks = orderedChecks.map { check ->
-            when (check.id) {
-                CheckId.TREND -> {
-                    val strongOpp = (proposedDirection == SignalDirection.CALL && check.vote == CheckVote.PUT && check.strongDisagree) ||
-                        (proposedDirection == SignalDirection.PUT && check.vote == CheckVote.CALL && check.strongDisagree)
-                    check.copy(strongDisagree = strongOpp)
-                }
-                CheckId.SUPPORT_RESISTANCE -> {
-                    val strongOpp = (nearResistance && proposedDirection == SignalDirection.CALL) ||
-                        (nearSupport && proposedDirection == SignalDirection.PUT)
-                    check.copy(strongDisagree = strongOpp)
-                }
-                CheckId.INDICATORS -> {
-                    val strongOpp = (proposedDirection == SignalDirection.CALL && check.vote == CheckVote.PUT && check.strongDisagree) ||
-                        (proposedDirection == SignalDirection.PUT && check.vote == CheckVote.CALL && check.strongDisagree)
-                    check.copy(strongDisagree = strongOpp)
-                }
-                else -> check
-            }
-        }
-
+        // Preserve any pattern proximity warning only as a warning (never overrides score 3)
         val gate = SignalRuleGate.evaluate(
             visibleClosedCandles = totalClosedCount,
             isChartClear = true,
             nearResistance = nearResistance,
             nearSupport = nearSupport,
-            checks = gateChecks,
+            checks = orderedChecks,
             proposedDirection = proposedDirection,
             proposedConfidence = rawConfidence,
-            existingPullbackWarningBn = patternMatch?.proximityWarning,
+            existingPullbackWarningBn = when {
+                proposedDirection == SignalDirection.CALL && nearResistance ->
+                    SignalRuleGate.MSG_RESISTANCE_PULLBACK_WARN_BN
+                proposedDirection == SignalDirection.PUT && nearSupport ->
+                    SignalRuleGate.MSG_SUPPORT_PULLBACK_WARN_BN
+                else -> patternMatch?.proximityWarning
+            },
+            pythonUpScore = confluence.upScore,
+            pythonDownScore = confluence.downScore,
         )
 
         val reasons = if (gate.direction != SignalDirection.WAIT) {
             buildList {
+                val label = if (gate.direction == SignalDirection.CALL) {
+                    "Python স্কোর: UP ${confluence.upScore}/3"
+                } else {
+                    "Python স্কোর: DOWN ${confluence.downScore}/3"
+                }
+                add(label)
                 patternMatch?.reason?.let { add(it) }
                 add(zoneSummary)
             }.take(3)
@@ -769,7 +752,7 @@ object ScreenChartAnalyzer {
         }
 
         val failedReasons = if (gate.direction == SignalDirection.WAIT) {
-            listOfNotNull(gate.blockedReasonBn).ifEmpty { listOf(SignalRuleGate.MSG_NOT_ENOUGH_AGREE_BN) }
+            listOfNotNull(gate.blockedReasonBn).ifEmpty { listOf(SignalRuleGate.MSG_SCORE_BELOW_3_BN) }
         } else {
             emptyList()
         }

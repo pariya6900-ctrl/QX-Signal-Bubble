@@ -34,9 +34,9 @@ data class ConfluenceCheckDetail(
  *    - red   & bodyRatio > 0.60 -> DOWN (+1 downScore)
  *    - otherwise (<=0.60 or invalid) -> no score
  *
- * Signal output:
- * - UP (CALL)   ONLY when upScore >= 3 and no strong disagreement
- * - DOWN (PUT)  ONLY when downScore >= 3 and no strong disagreement
+ * Signal output (decisive):
+ * - UP (CALL)   when upScore >= 3 (and downScore == 0); S/R proximity only warns
+ * - DOWN (PUT)  when downScore >= 3 (and upScore == 0); S/R proximity only warns
  * - WAIT        otherwise
  *
  * Honesty rule:

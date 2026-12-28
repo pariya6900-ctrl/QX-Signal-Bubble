@@ -239,7 +239,8 @@ class LocalConfluenceScorerTest {
         assertTrue(signal.checkReasonsBn[3].contains("EMA9"))
         assertTrue(signal.checkReasonsBn[3].contains("1.0852"))
         assertTrue(signal.checkReasonsBn[3].contains("RSI14 58.6"))
-        assertTrue(signal.chartZoneSummary?.contains("Score U3/D0") == true)
+        assertTrue(signal.chartZoneSummary?.contains("Python U3/D0") == true)
+        assertTrue(signal.gateSummaryBn?.contains("Python স্কোর: UP 3/3") == true)
     }
 
     @Test
@@ -265,7 +266,8 @@ class LocalConfluenceScorerTest {
         val signal = (outcome as ScreenChartOutcome.Success).signal
         assertEquals(SignalDirection.WAIT, signal.direction)
         assertEquals(0, signal.confidencePercent)
-        assertTrue(signal.failedReasons.any { it.contains("বিপরীত") })
+        assertTrue(signal.failedReasons.any { it.contains("Python স্কোর ৩ হয়নি") })
+        assertTrue(signal.gateSummaryBn?.contains("UP 1/3, DOWN 2/3") == true)
     }
 
     @Test
@@ -298,7 +300,12 @@ class LocalConfluenceScorerTest {
         assertTrue(signal.checkReasonsBn[3].contains("EMA9"))
         assertTrue(signal.checkReasonsBn[3].contains("RSI14"))
         assertTrue(signal.checkReasonsBn[3].contains("স্থানীয় হিসাব"))
-        assertEquals(SignalDirection.CALL, signal.direction)
+        // Early red anchor drop keeps local RSI14 < 50 on 22 candles -> DOWN 1/3, EMA9>EMA21 + body>60% -> UP 2/3 -> WAIT
+        assertEquals(SignalDirection.WAIT, signal.direction)
+        assertTrue(
+            "Expected UP 2/3, DOWN 1/3 in '${signal.gateSummaryBn}' (ind='${signal.checkReasonsBn[3]}')",
+            signal.gateSummaryBn?.contains("Python স্কোর: UP 2/3, DOWN 1/3") == true,
+        )
     }
 
     @Test
@@ -340,7 +347,8 @@ class LocalConfluenceScorerTest {
         assertTrue("Expected RSI14 in '$indLine'", indLine.contains("RSI14"))
         assertTrue("Expected MACD in '$indLine'", indLine.contains("MACD"))
         assertTrue("Expected local Bengali source note in '$indLine'", indLine.contains("স্থানীয় হিসাব"))
-        assertTrue(signal.gateSummaryBn?.contains("উপলব্ধ ৪ টি চেক") == true)
+        assertTrue(signal.gateSummaryBn?.contains("4টি উপলব্ধ") == true)
+        assertTrue(signal.gateSummaryBn?.contains("Python স্কোর:") == true)
     }
 
     @Test
@@ -408,24 +416,128 @@ class LocalConfluenceScorerTest {
     }
 
     @Test
-    fun ruleGate_srProximityBlocksEvenWhenIndicatorsAndPatternAgree() {
+    fun ruleGate_pythonScore3UpNearResistance_returnsCallWithWarningAndClearCounts() {
         val checks = listOf(
             SignalCheckResult(CheckId.TREND, CheckVote.CALL, false, "আপট্রেন্ড"),
-            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.CALL, false, "resistance কাছে"),
-            SignalCheckResult(CheckId.PATTERN_3_CANDLE, CheckVote.CALL, false, "বডি ৮০% (>৬০%)"),
-            SignalCheckResult(CheckId.INDICATORS, CheckVote.CALL, true, "EMA9 > EMA21 • RSI14 58.0"),
+            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.NEUTRAL, false, SignalRuleGate.MSG_RESISTANCE_PULLBACK_WARN_BN),
+            SignalCheckResult(CheckId.PATTERN_3_CANDLE, CheckVote.CALL, false, "বডি 80% (>60%)"),
+            SignalCheckResult(CheckId.INDICATORS, CheckVote.CALL, true, "EMA9 > EMA21 • RSI14 53.0"),
         )
-        val blocked = SignalRuleGate.evaluate(
-            visibleClosedCandles = 22,
+        val outcome = SignalRuleGate.evaluate(
+            visibleClosedCandles = 25,
             isChartClear = true,
             nearResistance = true,
             nearSupport = false,
             checks = checks,
             proposedDirection = SignalDirection.CALL,
             proposedConfidence = 80,
+            pythonUpScore = 3,
+            pythonDownScore = 0,
         )
-        assertEquals(SignalDirection.WAIT, blocked.direction)
-        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_BN, blocked.proximityWarningBn)
+        assertEquals(SignalDirection.CALL, outcome.direction)
+        assertEquals(76, outcome.confidencePercent)
+        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_WARN_BN, outcome.proximityWarningBn)
+        assertFalse(outcome.hasStrongDisagree)
+        assertTrue(outcome.summaryBn.contains("Python স্কোর: UP 3/3"))
+        assertTrue(outcome.summaryBn.contains("resistance সতর্কতা"))
+        assertTrue(outcome.summaryBn.contains("চেক গণনা (4টি উপলব্ধ): UP 3, DOWN 0, নিরপেক্ষ 1"))
+    }
+
+    @Test
+    fun ruleGate_pythonScore3DownNearSupport_returnsPutWithWarning() {
+        val checks = listOf(
+            SignalCheckResult(CheckId.TREND, CheckVote.PUT, false, "ডাউনট্রেন্ড"),
+            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.NEUTRAL, false, SignalRuleGate.MSG_SUPPORT_PULLBACK_WARN_BN),
+            SignalCheckResult(CheckId.PATTERN_3_CANDLE, CheckVote.PUT, false, "বডি 82% (>60%)"),
+            SignalCheckResult(CheckId.INDICATORS, CheckVote.PUT, true, "EMA9 < EMA21 • RSI14 42.0"),
+        )
+        val outcome = SignalRuleGate.evaluate(
+            visibleClosedCandles = 25,
+            isChartClear = true,
+            nearResistance = false,
+            nearSupport = true,
+            checks = checks,
+            proposedDirection = SignalDirection.PUT,
+            proposedConfidence = 78,
+            pythonUpScore = 0,
+            pythonDownScore = 3,
+        )
+        assertEquals(SignalDirection.PUT, outcome.direction)
+        assertEquals(74, outcome.confidencePercent)
+        assertEquals(SignalRuleGate.MSG_SUPPORT_PULLBACK_WARN_BN, outcome.proximityWarningBn)
+        assertTrue(outcome.summaryBn.contains("Python স্কোর: DOWN 3/3"))
+        assertTrue(outcome.summaryBn.contains("support সতর্কতা"))
+        assertTrue(outcome.summaryBn.contains("চেক গণনা (4টি উপলব্ধ): UP 0, DOWN 3, নিরপেক্ষ 1"))
+    }
+
+    @Test
+    fun ruleGate_pythonScoreBelow3_returnsWaitEvenWhenOtherChecksAgree() {
+        val checks = listOf(
+            SignalCheckResult(CheckId.TREND, CheckVote.CALL, false, "আপট্রেন্ড"),
+            SignalCheckResult(CheckId.SUPPORT_RESISTANCE, CheckVote.CALL, false, "মাঝামাঝি"),
+            SignalCheckResult(CheckId.PATTERN_3_CANDLE, CheckVote.CALL, false, "বডি 75%"),
+            SignalCheckResult(CheckId.INDICATORS, CheckVote.NEUTRAL, false, "RSI14 73.0 (overbought)"),
+        )
+        val outcome = SignalRuleGate.evaluate(
+            visibleClosedCandles = 25,
+            isChartClear = true,
+            nearResistance = false,
+            nearSupport = false,
+            checks = checks,
+            proposedDirection = SignalDirection.CALL,
+            proposedConfidence = 75,
+            pythonUpScore = 2,
+            pythonDownScore = 0,
+        )
+        assertEquals(SignalDirection.WAIT, outcome.direction)
+        assertEquals(0, outcome.confidencePercent)
+        assertTrue(outcome.blockedReasonBn?.contains("Python স্কোর ৩ হয়নি") == true)
+        assertTrue(outcome.summaryBn.contains("Python স্কোর: UP 2/3, DOWN 0/3"))
+    }
+
+    @Test
+    fun screenChart_usdPhpScenario_score3UpNearResistance_returnsCallWithWarning() {
+        val w = 560
+        val h = 240
+        val darkBg = 0xFF0D1424.toInt()
+        val green = 0xFF00E676.toInt()
+        val red = 0xFFFF3D57.toInt()
+        val pixels = IntArray(w * h) { darkBg }
+
+        // 25 closed candles climbing right up into the top resistance zone (no higher left anchor)
+        for (i in 0 until 25) {
+            val x = 14 + i * 20
+            val cy = 212 - i * 8
+            drawRect(pixels, w, h, x, x + 6, cy - 8, cy + 8, green)
+        }
+        // Rightmost live unclosed candle (always dropped -> 25 closed remain)
+        drawRect(pixels, w, h, 520, 526, 20, 60, red)
+
+        val snap = LiveIndicatorSnapshot(
+            timeframe = CandleTimeframe.M1,
+            pairLabel = "USD/PHP (OTC)",
+            closeCount = 25,
+            ema9 = 593.597,
+            ema21 = 556.722,
+            rsi14 = 53.0,
+        )
+
+        val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(
+            pixels = pixels,
+            cropW = w,
+            cropH = h,
+            detectedPairLabel = "USD/PHP (OTC)",
+            indicatorSnapshot = snap,
+        )
+        assertTrue(outcome is ScreenChartOutcome.Success)
+        val signal = (outcome as ScreenChartOutcome.Success).signal
+        assertEquals(25, signal.visibleClosedCandleCount)
+        assertEquals(SignalDirection.CALL, signal.direction)
+        assertTrue(signal.confidencePercent in 50..85)
+        assertEquals(SignalRuleGate.MSG_RESISTANCE_PULLBACK_WARN_BN, signal.proximityWarning)
+        assertTrue(signal.gateSummaryBn?.contains("Python স্কোর: UP 3/3") == true)
+        assertTrue(signal.gateSummaryBn?.contains("resistance সতর্কতা") == true)
+        assertTrue(signal.gateSummaryBn?.contains("4টি উপলব্ধ") == true)
     }
 
     private data class ChartPixels(val pixels: IntArray, val w: Int, val h: Int)

@@ -47,10 +47,16 @@ object SignalRuleGate {
         "resistance-এর ঠিক নিচে CALL নয় — pullback হতে পারে"
     const val MSG_SUPPORT_PULLBACK_BN =
         "support-এর ঠিক উপরে PUT নয় — pullback হতে পারে"
+    const val MSG_RESISTANCE_PULLBACK_WARN_BN =
+        "resistance-এর কাছে — pullback হতে পারে, সতর্ক থাকুন"
+    const val MSG_SUPPORT_PULLBACK_WARN_BN =
+        "support-এর কাছে — pullback হতে পারে, সতর্ক থাকুন"
     const val MSG_INDICATOR_UNAVAILABLE_BN =
         "দেখা যাচ্ছে না"
     const val MSG_NOT_ENOUGH_AGREE_BN =
         "কমপক্ষে ৩টি চেক একমত নয় — WAIT"
+    const val MSG_SCORE_BELOW_3_BN =
+        "Python স্কোর ৩ হয়নি — WAIT"
     const val MSG_STRONG_DISAGREE_BN =
         "একটি চেক শক্তভাবে বিপরীত — WAIT"
 
@@ -102,6 +108,8 @@ object SignalRuleGate {
         proposedDirection: SignalDirection,
         proposedConfidence: Int,
         existingPullbackWarningBn: String? = null,
+        pythonUpScore: Int? = null,
+        pythonDownScore: Int? = null,
     ): RuleGateOutcome {
         val ordered = normalizeOrderedChecks(checks)
         val linesBn = ordered.map { it.formatLineBn() }
@@ -111,7 +119,13 @@ object SignalRuleGate {
         val unavailableCount = unavailableChecks.size
         val callVotes = availableChecks.count { it.vote == CheckVote.CALL }
         val putVotes = availableChecks.count { it.vote == CheckVote.PUT }
-        val summaryBn = buildGateCountSummaryBn(ordered)
+        val summaryBn = buildGateCountSummaryBn(
+            orderedChecks = ordered,
+            pythonUpScore = pythonUpScore,
+            pythonDownScore = pythonDownScore,
+            nearResistance = nearResistance,
+            nearSupport = nearSupport,
+        )
         val countBracketBn = buildCountBracketBn(callVotes, putVotes, availableCount, unavailableCount)
 
         // Gate 1: Unclear / blurry / cropped image
@@ -159,7 +173,102 @@ object SignalRuleGate {
             )
         }
 
-        // Determine candidate direction from proposed direction, or majority vote if proposed is WAIT
+        // Decisive Python 3-factor score path (user explicit rule):
+        // score_up >= 3 -> CALL (UP), score_down >= 3 -> PUT (DOWN); S/R proximity ONLY warns.
+        // Neither reaches 3 -> WAIT.
+        if (pythonUpScore != null && pythonDownScore != null) {
+            return when {
+                pythonUpScore >= MIN_AGREEING_CHECKS && pythonDownScore == 0 -> {
+                    val warn = if (nearResistance) MSG_RESISTANCE_PULLBACK_WARN_BN else existingPullbackWarningBn
+                    val conf = (if (nearResistance) proposedConfidence - 4 else proposedConfidence)
+                        .coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
+                    val shortDesc = if (nearResistance) {
+                        "score 3/3 up, pullback warning"
+                    } else {
+                        "score 3/3 up"
+                    }
+                    RuleGateOutcome(
+                        direction = SignalDirection.CALL,
+                        confidencePercent = conf,
+                        shortReason = shortDesc,
+                        blockedReasonBn = null,
+                        proximityWarningBn = warn,
+                        orderedChecks = ordered,
+                        checkReasonsBn = linesBn,
+                        agreeCount = pythonUpScore,
+                        hasStrongDisagree = false,
+                        availableCount = availableCount,
+                        unavailableCount = unavailableCount,
+                        upAgreeCount = callVotes,
+                        downAgreeCount = putVotes,
+                        summaryBn = buildGateCountSummaryBn(
+                            orderedChecks = ordered,
+                            pythonUpScore = pythonUpScore,
+                            pythonDownScore = pythonDownScore,
+                            nearResistance = nearResistance,
+                            nearSupport = nearSupport,
+                        ),
+                    )
+                }
+                pythonDownScore >= MIN_AGREEING_CHECKS && pythonUpScore == 0 -> {
+                    val warn = if (nearSupport) MSG_SUPPORT_PULLBACK_WARN_BN else existingPullbackWarningBn
+                    val conf = (if (nearSupport) proposedConfidence - 4 else proposedConfidence)
+                        .coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
+                    val shortDesc = if (nearSupport) {
+                        "score 3/3 down, pullback warning"
+                    } else {
+                        "score 3/3 down"
+                    }
+                    RuleGateOutcome(
+                        direction = SignalDirection.PUT,
+                        confidencePercent = conf,
+                        shortReason = shortDesc,
+                        blockedReasonBn = null,
+                        proximityWarningBn = warn,
+                        orderedChecks = ordered,
+                        checkReasonsBn = linesBn,
+                        agreeCount = pythonDownScore,
+                        hasStrongDisagree = false,
+                        availableCount = availableCount,
+                        unavailableCount = unavailableCount,
+                        upAgreeCount = callVotes,
+                        downAgreeCount = putVotes,
+                        summaryBn = buildGateCountSummaryBn(
+                            orderedChecks = ordered,
+                            pythonUpScore = pythonUpScore,
+                            pythonDownScore = pythonDownScore,
+                            nearResistance = nearResistance,
+                            nearSupport = nearSupport,
+                        ),
+                    )
+                }
+                else -> {
+                    val warn = existingPullbackWarningBn ?: when {
+                        nearResistance && pythonUpScore > pythonDownScore -> MSG_RESISTANCE_PULLBACK_WARN_BN
+                        nearSupport && pythonDownScore > pythonUpScore -> MSG_SUPPORT_PULLBACK_WARN_BN
+                        else -> null
+                    }
+                    RuleGateOutcome(
+                        direction = SignalDirection.WAIT,
+                        confidencePercent = 0,
+                        shortReason = "score under 3",
+                        blockedReasonBn = "$MSG_SCORE_BELOW_3_BN (UP $pythonUpScore/3, DOWN $pythonDownScore/3)",
+                        proximityWarningBn = warn,
+                        orderedChecks = ordered,
+                        checkReasonsBn = linesBn,
+                        agreeCount = maxOf(pythonUpScore, pythonDownScore),
+                        hasStrongDisagree = false,
+                        availableCount = availableCount,
+                        unavailableCount = unavailableCount,
+                        upAgreeCount = callVotes,
+                        downAgreeCount = putVotes,
+                        summaryBn = summaryBn,
+                    )
+                }
+            }
+        }
+
+        // Legacy 4-check fallback path (when caller does not pass pythonUpScore/pythonDownScore)
         val candidate = when (proposedDirection) {
             SignalDirection.CALL -> SignalDirection.CALL
             SignalDirection.PUT -> SignalDirection.PUT
@@ -172,15 +281,11 @@ object SignalRuleGate {
 
         if (candidate == SignalDirection.WAIT) {
             val warn = existingPullbackWarningBn ?: when {
-                nearResistance && callVotes > putVotes -> MSG_RESISTANCE_PULLBACK_BN
-                nearSupport && putVotes > callVotes -> MSG_SUPPORT_PULLBACK_BN
+                nearResistance && callVotes > putVotes -> MSG_RESISTANCE_PULLBACK_WARN_BN
+                nearSupport && putVotes > callVotes -> MSG_SUPPORT_PULLBACK_WARN_BN
                 else -> null
             }
-            val waitReason = if (warn != null) {
-                warn
-            } else {
-                "$MSG_NOT_ENOUGH_AGREE_BN $countBracketBn"
-            }
+            val waitReason = warn ?: "$MSG_NOT_ENOUGH_AGREE_BN $countBracketBn"
             return RuleGateOutcome(
                 direction = SignalDirection.WAIT,
                 confidencePercent = proposedConfidence.coerceIn(0, 49),
@@ -202,42 +307,11 @@ object SignalRuleGate {
         val targetVote = if (candidate == SignalDirection.CALL) CheckVote.CALL else CheckVote.PUT
         val oppositeVote = if (candidate == SignalDirection.CALL) CheckVote.PUT else CheckVote.CALL
 
-        // Gate 3: Strict S/R proximity block (no CALL just below resistance, no PUT just above support)
-        if (candidate == SignalDirection.CALL && nearResistance) {
-            return RuleGateOutcome(
-                direction = SignalDirection.WAIT,
-                confidencePercent = 0,
-                shortReason = "near resistance",
-                blockedReasonBn = MSG_RESISTANCE_PULLBACK_BN,
-                proximityWarningBn = MSG_RESISTANCE_PULLBACK_BN,
-                orderedChecks = ordered,
-                checkReasonsBn = linesBn,
-                agreeCount = callVotes,
-                hasStrongDisagree = true,
-                availableCount = availableCount,
-                unavailableCount = unavailableCount,
-                upAgreeCount = callVotes,
-                downAgreeCount = putVotes,
-                summaryBn = summaryBn,
-            )
-        }
-        if (candidate == SignalDirection.PUT && nearSupport) {
-            return RuleGateOutcome(
-                direction = SignalDirection.WAIT,
-                confidencePercent = 0,
-                shortReason = "near support",
-                blockedReasonBn = MSG_SUPPORT_PULLBACK_BN,
-                proximityWarningBn = MSG_SUPPORT_PULLBACK_BN,
-                orderedChecks = ordered,
-                checkReasonsBn = linesBn,
-                agreeCount = putVotes,
-                hasStrongDisagree = true,
-                availableCount = availableCount,
-                unavailableCount = unavailableCount,
-                upAgreeCount = callVotes,
-                downAgreeCount = putVotes,
-                summaryBn = summaryBn,
-            )
+        // Gate 3: S/R proximity warns instead of blocking when >= 3 checks agree cleanly
+        val proximityWarning = existingPullbackWarningBn ?: when {
+            candidate == SignalDirection.CALL && nearResistance -> MSG_RESISTANCE_PULLBACK_WARN_BN
+            candidate == SignalDirection.PUT && nearSupport -> MSG_SUPPORT_PULLBACK_WARN_BN
+            else -> null
         }
 
         // Gate 4: At least 3 AVAILABLE agreeing checks AND zero strongly disagreeing checks
@@ -253,7 +327,7 @@ object SignalRuleGate {
                 confidencePercent = 0,
                 shortReason = "strong check conflict",
                 blockedReasonBn = "$MSG_STRONG_DISAGREE_BN $countBracketBn",
-                proximityWarningBn = existingPullbackWarningBn,
+                proximityWarningBn = proximityWarning,
                 orderedChecks = ordered,
                 checkReasonsBn = linesBn,
                 agreeCount = agreeCount,
@@ -272,7 +346,7 @@ object SignalRuleGate {
                 confidencePercent = 0,
                 shortReason = "under 3 checks agree",
                 blockedReasonBn = "$MSG_NOT_ENOUGH_AGREE_BN $countBracketBn",
-                proximityWarningBn = existingPullbackWarningBn,
+                proximityWarningBn = proximityWarning,
                 orderedChecks = ordered,
                 checkReasonsBn = linesBn,
                 agreeCount = agreeCount,
@@ -296,7 +370,7 @@ object SignalRuleGate {
             confidencePercent = finalConf,
             shortReason = shortDesc,
             blockedReasonBn = null,
-            proximityWarningBn = existingPullbackWarningBn,
+            proximityWarningBn = proximityWarning,
             orderedChecks = ordered,
             checkReasonsBn = linesBn,
             agreeCount = agreeCount,
@@ -309,22 +383,43 @@ object SignalRuleGate {
         )
     }
 
-    fun buildGateCountSummaryBn(orderedChecks: List<SignalCheckResult>): String {
+    fun buildGateCountSummaryBn(
+        orderedChecks: List<SignalCheckResult>,
+        pythonUpScore: Int? = null,
+        pythonDownScore: Int? = null,
+        nearResistance: Boolean = false,
+        nearSupport: Boolean = false,
+    ): String {
         val available = orderedChecks.filter { it.vote != CheckVote.UNAVAILABLE }
         val unavailable = orderedChecks.filter { it.vote == CheckVote.UNAVAILABLE }
         val up = available.count { it.vote == CheckVote.CALL }
         val down = available.count { it.vote == CheckVote.PUT }
-        val availBn = toBengaliDigits(available.size)
-        val upBn = toBengaliDigits(up)
-        val downBn = toBengaliDigits(down)
-        val base = "উপলব্ধ $availBn টি চেক: UP $upBn/$availBn, DOWN $downBn/$availBn"
-        return if (unavailable.isNotEmpty()) {
-            val unavailBn = toBengaliDigits(unavailable.size)
-            val names = unavailable.joinToString(", ") { it.id.labelBn }
-            "$base • অনুপলব্ধ: $unavailBn টি ($names)"
-        } else {
-            base
+        val neutral = available.count { it.vote == CheckVote.NEUTRAL }
+
+        val checkLine = buildString {
+            append("চেক গণনা (${available.size}টি উপলব্ধ): UP $up, DOWN $down, নিরপেক্ষ $neutral")
+            if (unavailable.isNotEmpty()) {
+                val names = unavailable.joinToString(", ") { it.id.labelBn }
+                append(" • অনুপলব্ধ ${unavailable.size}টি ($names)")
+            }
         }
+
+        if (pythonUpScore == null || pythonDownScore == null) {
+            return checkLine
+        }
+
+        val scoreLine = when {
+            pythonUpScore >= MIN_AGREEING_CHECKS && pythonDownScore == 0 -> {
+                val warnTag = if (nearResistance) " • ⚠️ resistance সতর্কতা" else ""
+                "Python স্কোর: UP $pythonUpScore/3$warnTag"
+            }
+            pythonDownScore >= MIN_AGREEING_CHECKS && pythonUpScore == 0 -> {
+                val warnTag = if (nearSupport) " • ⚠️ support সতর্কতা" else ""
+                "Python স্কোর: DOWN $pythonDownScore/3$warnTag"
+            }
+            else -> "Python স্কোর: UP $pythonUpScore/3, DOWN $pythonDownScore/3 (৩ হয়নি — WAIT)"
+        }
+        return "$scoreLine\n$checkLine"
     }
 
     private fun buildCountBracketBn(
@@ -333,15 +428,12 @@ object SignalRuleGate {
         availableCount: Int,
         unavailableCount: Int,
     ): String {
-        val availBn = toBengaliDigits(availableCount)
-        val upBn = toBengaliDigits(upCount)
-        val downBn = toBengaliDigits(downCount)
         val unavailPart = if (unavailableCount > 0) {
-            ", অনুপলব্ধ ${toBengaliDigits(unavailableCount)}টি"
+            ", অনুপলব্ধ ${unavailableCount}টি"
         } else {
             ""
         }
-        return "(UP $upBn/$availBn, DOWN $downBn/$availBn$unavailPart)"
+        return "(UP $upCount/$availableCount, DOWN $downCount/$availableCount$unavailPart)"
     }
 
     fun toBengaliDigits(number: Int): String {
