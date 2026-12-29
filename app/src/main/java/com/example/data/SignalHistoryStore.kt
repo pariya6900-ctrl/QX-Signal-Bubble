@@ -222,6 +222,21 @@ object SignalHistoryMath {
         id: String = UUID.randomUUID().toString(),
     ): SignalHistoryEntry {
         val showConfidence = signal.source != AnalysisSource.UNAVAILABLE && signal.confidencePercent > 0
+        val baseReasons = signal.checkReasonsBn.ifEmpty {
+            signal.failedReasons.take(2)
+        }
+        val summaryHeader = signal.gateSummaryBn
+            ?.lineSequence()
+            ?.firstOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val combinedReasons = if (summaryHeader != null &&
+            baseReasons.none { it.contains(summaryHeader) }
+        ) {
+            listOf(summaryHeader) + baseReasons
+        } else {
+            baseReasons
+        }
         return SignalHistoryEntry(
             id = id,
             timestampMillis = signal.signalTimeMillis,
@@ -229,9 +244,7 @@ object SignalHistoryMath {
             timeframeLabel = timeframeLabel.trim().ifEmpty { signal.expiryLabel },
             direction = signal.direction,
             confidencePercent = if (showConfidence) signal.confidencePercent else null,
-            checkReasonsBn = signal.checkReasonsBn.ifEmpty {
-                signal.failedReasons.take(2)
-            },
+            checkReasonsBn = combinedReasons,
             outcome = SignalOutcomeMark.UNMARKED,
         )
     }

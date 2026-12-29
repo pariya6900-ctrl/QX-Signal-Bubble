@@ -171,8 +171,12 @@ object BubbleStateHolder {
         val indCheck = signal?.checkResults?.firstOrNull { it.id == CheckId.INDICATORS }
         val snap = indicatorEngine.snapshot(timeframe, includePending = false)
         _indicatorSummary.value = when {
-            indCheck != null && indCheck.vote != CheckVote.UNAVAILABLE ->
-                "Indicators: ${indCheck.reasonBn}"
+            indCheck != null && indCheck.vote != CheckVote.UNAVAILABLE -> {
+                val adxPrefix = signal.adxValue?.let {
+                    "ADX ${com.example.domain.TrendAndSrMetrics.formatOneDecimal(it)} • "
+                }.orEmpty()
+                "${adxPrefix}Indicators: ${indCheck.reasonBn}"
+            }
             snap.hasAnyIndicator ->
                 "Indicators: ${snap.formatSummary()}"
             snap.closeCount > 0 ->

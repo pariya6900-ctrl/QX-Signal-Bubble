@@ -316,6 +316,14 @@ object ScreenChartAnalyzer {
         }
         val indicatorsFromExtractedCandles = !ocrHasFull && localSnapshot != null
 
+        val ohlcBars = TrendAndSrMetrics.extractRelativeOhlcSeries(closedAll)
+        val adxState = when {
+            closedCount < TrendAndSrMetrics.ADX_MIN_BARS -> AdxState.InsufficientCandles(closedCount)
+            ohlcBars.isEmpty() -> AdxState.Unavailable()
+            else -> TrendAndSrMetrics.computeAdx14(ohlcBars)
+        }
+        val srDistanceInfo = TrendAndSrMetrics.computeSrDistance(ohlcBars)
+
         val signal = buildStrictClosedSignal(
             detectedPairLabel = detectedPairLabel,
             closedWindow = closedWindow,
@@ -330,6 +338,8 @@ object ScreenChartAnalyzer {
             patternMatch = patternMatch,
             indicatorSnapshot = effectiveSnapshot,
             indicatorsFromExtractedCandles = indicatorsFromExtractedCandles,
+            adxState = adxState,
+            srDistanceInfo = srDistanceInfo,
             nowMillis = nowMillis,
         )
         return ScreenChartOutcome.Success(signal)
@@ -583,6 +593,8 @@ object ScreenChartAnalyzer {
         patternMatch: PatternMatchResult?,
         indicatorSnapshot: LiveIndicatorSnapshot? = null,
         indicatorsFromExtractedCandles: Boolean = false,
+        adxState: AdxState = AdxState.InsufficientCandles(totalClosedCount),
+        srDistanceInfo: SrDistanceInfo = SrDistanceInfo(null, null, null, null, null, null),
         nowMillis: Long,
     ): SignalResult {
         val enterAt = SignalAnalyzer.nextMinuteOpenMillis(nowMillis)
@@ -618,9 +630,30 @@ object ScreenChartAnalyzer {
             )
         }
 
-        // Check (b): Support / Resistance (warning only — never blocks Python score 3)
+        // Evaluate local confluence first (Python 3-factor score: EMA9/21, RSI14, last closed body >60%)
         val lastClosed = richClosed.last()
-        val srCheck = when {
+        val confluence = LocalConfluenceScorer.evaluate(
+            ema9 = indicatorSnapshot?.ema9,
+            ema21 = indicatorSnapshot?.ema21,
+            rsi14 = indicatorSnapshot?.rsi14,
+            lastClosedIsGreen = lastClosed.color == ExtractedCandleColor.GREEN,
+            lastClosedBodyHeightPx = lastClosed.bodyHeight,
+            lastClosedTotalRangePx = lastClosed.totalHeight,
+            macd = indicatorSnapshot?.macd,
+            isFromExtractedCandles = indicatorsFromExtractedCandles,
+            closeCount = indicatorSnapshot?.closeCount ?: totalClosedCount,
+        )
+
+        val srTarget = when (confluence.direction) {
+            SignalDirection.CALL -> SrTargetDirection.UP
+            SignalDirection.PUT -> SrTargetDirection.DOWN
+            SignalDirection.WAIT -> SrTargetDirection.NEUTRAL
+        }
+        val srDistReasonBn = srDistanceInfo.reasonBnForSetup(srTarget)
+        val srStrongWarnBn = srDistanceInfo.warningBnForSetup(srTarget)
+
+        // Check (b): Support / Resistance (distance in ATR units + warning only — never blocks Python score 3)
+        val baseSrCheck = when {
             nearResistance -> {
                 val upperRejected = lastClosed.upperWick >= (lastClosed.bodyHeight * 0.7).toInt() ||
                     lastClosed.color == ExtractedCandleColor.RED
@@ -668,20 +701,20 @@ object ScreenChartAnalyzer {
                 reasonBn = "মাঝামাঝি জোন — পরিষ্কার S/R নেই",
             )
         }
-
-        // Evaluate local confluence (EMA9/21, RSI14, last closed candle >60% body ratio, plus MACD info)
-        val confluence = LocalConfluenceScorer.evaluate(
-            ema9 = indicatorSnapshot?.ema9,
-            ema21 = indicatorSnapshot?.ema21,
-            rsi14 = indicatorSnapshot?.rsi14,
-            lastClosedIsGreen = lastClosed.color == ExtractedCandleColor.GREEN,
-            lastClosedBodyHeightPx = lastClosed.bodyHeight,
-            lastClosedTotalRangePx = lastClosed.totalHeight,
-            macd = indicatorSnapshot?.macd,
-            isFromExtractedCandles = indicatorsFromExtractedCandles,
-            closeCount = indicatorSnapshot?.closeCount ?: totalClosedCount,
+        val srCheck = baseSrCheck.copy(
+            reasonBn = if (srStrongWarnBn != null) {
+                srStrongWarnBn
+            } else {
+                "${baseSrCheck.reasonBn} • $srDistReasonBn"
+            },
         )
-        val zoneSummary = "$baseZoneSummary • Python U${confluence.upScore}/D${confluence.downScore}"
+
+        val adxTag = when (adxState) {
+            is AdxState.Available -> " • ADX ${TrendAndSrMetrics.formatOneDecimal(adxState.value)}"
+            is AdxState.InsufficientCandles -> " • ADX <28"
+            is AdxState.Unavailable -> " • ADX N/A"
+        }
+        val zoneSummary = "$baseZoneSummary • Python U${confluence.upScore}/D${confluence.downScore}$adxTag"
 
         // Check (c): Last 3 closed candles (wicks, bodies, patterns) + last closed body >60% check
         val patternCheck = buildLast3ClosedPatternCheck(
@@ -690,13 +723,15 @@ object ScreenChartAnalyzer {
             lastCandleBodyCheck = confluence.lastCandleCheck,
         )
 
-        // Check (d): Derived EMA9/21, RSI14, MACD(12,26,9) from closed OCR prices or extracted closed candles
-        val indicatorCheck = confluence.indicatorCheck
+        // Check (d): Derived EMA9/21, RSI14, MACD(12,26,9) + ADX(14) state/value
+        val baseIndicatorCheck = confluence.indicatorCheck
+        val indicatorCheck = baseIndicatorCheck.copy(
+            reasonBn = "${baseIndicatorCheck.reasonBn} • ${adxState.reasonBn}",
+        )
 
         val orderedChecks = listOf(trendCheck, srCheck, patternCheck, indicatorCheck)
 
-        // Decisive Python 3-factor score:
-        // score_up >= 3 -> CALL (UP), score_down >= 3 -> PUT (DOWN), else WAIT.
+        // Decisive Python 3-factor score (subject ONLY to ADX < 20 gate inside SignalRuleGate)
         val proposedDirection = confluence.direction
 
         val callVotes = orderedChecks.count { it.vote == CheckVote.CALL }
@@ -716,7 +751,6 @@ object ScreenChartAnalyzer {
             SignalDirection.WAIT -> 0
         }
 
-        // Preserve any pattern proximity warning only as a warning (never overrides score 3)
         val gate = SignalRuleGate.evaluate(
             visibleClosedCandles = totalClosedCount,
             isChartClear = true,
@@ -725,7 +759,7 @@ object ScreenChartAnalyzer {
             checks = orderedChecks,
             proposedDirection = proposedDirection,
             proposedConfidence = rawConfidence,
-            existingPullbackWarningBn = when {
+            existingPullbackWarningBn = srStrongWarnBn ?: when {
                 proposedDirection == SignalDirection.CALL && nearResistance ->
                     SignalRuleGate.MSG_RESISTANCE_PULLBACK_WARN_BN
                 proposedDirection == SignalDirection.PUT && nearSupport ->
@@ -734,6 +768,8 @@ object ScreenChartAnalyzer {
             },
             pythonUpScore = confluence.upScore,
             pythonDownScore = confluence.downScore,
+            adxState = adxState,
+            srDistanceInfo = srDistanceInfo,
         )
 
         val reasons = if (gate.direction != SignalDirection.WAIT) {
@@ -744,15 +780,24 @@ object ScreenChartAnalyzer {
                     "Python স্কোর: DOWN ${confluence.downScore}/3"
                 }
                 add(label)
+                add(adxState.reasonBn)
+                add(srDistReasonBn)
                 patternMatch?.reason?.let { add(it) }
-                add(zoneSummary)
-            }.take(3)
+            }.take(4)
         } else {
             emptyList()
         }
 
         val failedReasons = if (gate.direction == SignalDirection.WAIT) {
-            listOfNotNull(gate.blockedReasonBn).ifEmpty { listOf(SignalRuleGate.MSG_SCORE_BELOW_3_BN) }
+            buildList {
+                add(gate.blockedReasonBn ?: SignalRuleGate.MSG_SCORE_BELOW_3_BN)
+                if (proposedDirection == SignalDirection.WAIT) {
+                    add(adxState.reasonBn)
+                }
+                if (srDistReasonBn.isNotBlank() && none { it.contains(srDistReasonBn) }) {
+                    add(srDistReasonBn)
+                }
+            }
         } else {
             emptyList()
         }
@@ -782,6 +827,9 @@ object ScreenChartAnalyzer {
             nearResistance = nearResistance,
             nearSupport = nearSupport,
             gateSummaryBn = gate.summaryBn,
+            adxValue = adxState.value,
+            adxReasonBn = adxState.reasonBn,
+            srDistanceReasonBn = srDistReasonBn,
         )
     }
 

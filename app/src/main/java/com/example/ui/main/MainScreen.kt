@@ -1044,6 +1044,15 @@ private fun LastSignalSummaryCard(signal: SignalResult) {
                         color = QxAmber,
                     )
                 }
+            } else if (signal.direction != SignalDirection.WAIT && signal.reasons.isNotEmpty()) {
+                signal.reasons.forEach { reason ->
+                    Text(
+                        text = reason,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = QxTextSecondary,
+                    )
+                }
             }
 
             Text(

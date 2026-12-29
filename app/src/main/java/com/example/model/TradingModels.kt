@@ -106,6 +106,9 @@ data class SignalResult(
     val nearSupport: Boolean = false,
     val timeframeLabel: String? = null,
     val gateSummaryBn: String? = null,
+    val adxValue: Double? = null,
+    val adxReasonBn: String? = null,
+    val srDistanceReasonBn: String? = null,
 )
 
 sealed interface BubbleScanState {

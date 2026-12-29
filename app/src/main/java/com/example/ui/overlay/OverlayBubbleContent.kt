@@ -1236,7 +1236,7 @@ private fun OverlayResultView(
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
                     color = QxTextPrimary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                 )

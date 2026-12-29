@@ -29,9 +29,10 @@ data class RuleGateOutcome(
  * 1. Unclear/blurry/cropped image -> WAIT with Bengali message.
  * 2. Fewer than 20 visible closed candles -> WAIT asking user to zoom out in Bengali.
  * 3. Exact check order: TREND, SUPPORT_RESISTANCE, PATTERN_3_CANDLE, INDICATORS.
- * 4. Strict S/R proximity block: never CALL just below resistance, never PUT just above support.
- * 5. CALL or PUT allowed ONLY when >= 3 checks agree AND no check strongly disagrees.
- * 6. Unavailable indicators are always marked 'দেখা যাচ্ছে না' and never counted.
+ * 4. Python 3-factor score is decisive: score 3 -> CALL/PUT, below 3 -> WAIT.
+ * 5. ADX(14) gate (when >=28 candles and valid): ADX < 20 forces WAIT even at score 3.
+ * 6. S/R proximity and <=0.25 ATR distance ONLY warn (never block score 3).
+ * 7. Unavailable indicators/ADX/ATR are always honestly labeled in Bengali and never invented.
  */
 object SignalRuleGate {
     const val MIN_CLOSED_CANDLES = 20
@@ -110,6 +111,8 @@ object SignalRuleGate {
         existingPullbackWarningBn: String? = null,
         pythonUpScore: Int? = null,
         pythonDownScore: Int? = null,
+        adxState: AdxState? = null,
+        srDistanceInfo: SrDistanceInfo? = null,
     ): RuleGateOutcome {
         val ordered = normalizeOrderedChecks(checks)
         val linesBn = ordered.map { it.formatLineBn() }
@@ -125,6 +128,8 @@ object SignalRuleGate {
             pythonDownScore = pythonDownScore,
             nearResistance = nearResistance,
             nearSupport = nearSupport,
+            adxState = adxState,
+            srDistanceInfo = srDistanceInfo,
         )
         val countBracketBn = buildCountBracketBn(callVotes, putVotes, availableCount, unavailableCount)
 
@@ -174,23 +179,48 @@ object SignalRuleGate {
         }
 
         // Decisive Python 3-factor score path (user explicit rule):
-        // score_up >= 3 -> CALL (UP), score_down >= 3 -> PUT (DOWN); S/R proximity ONLY warns.
-        // Neither reaches 3 -> WAIT.
+        // score_up >= 3 -> CALL (UP), score_down >= 3 -> PUT (DOWN); S/R proximity/distance ONLY warns.
+        // ONLY ADX(14) < 20 (when available) can turn score 3 into WAIT.
+        // Neither reaches 3 -> WAIT regardless of ADX.
         if (pythonUpScore != null && pythonDownScore != null) {
             return when {
                 pythonUpScore >= MIN_AGREEING_CHECKS && pythonDownScore == 0 -> {
-                    val warn = if (nearResistance) MSG_RESISTANCE_PULLBACK_WARN_BN else existingPullbackWarningBn
-                    val conf = (if (nearResistance) proposedConfidence - 4 else proposedConfidence)
-                        .coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
-                    val shortDesc = if (nearResistance) {
-                        "score 3/3 up, pullback warning"
-                    } else {
-                        "score 3/3 up"
+                    val strongResWarn = srDistanceInfo?.resistanceWarningBn()
+                    val warn = strongResWarn
+                        ?: if (nearResistance) MSG_RESISTANCE_PULLBACK_WARN_BN else existingPullbackWarningBn
+                    val hasResCaution = strongResWarn != null || nearResistance
+                    val adxAvailable = adxState as? AdxState.Available
+                    if (adxAvailable != null && adxAvailable.regime == AdxRegime.SIDEWAYS) {
+                        val adxFmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
+                        return RuleGateOutcome(
+                            direction = SignalDirection.WAIT,
+                            confidencePercent = 0,
+                            shortReason = "adx $adxFmt sideways wait",
+                            blockedReasonBn = "Python স্কোর UP $pythonUpScore/3 ছিল, কিন্তু ADX(14) $adxFmt (<20) — সাইডওয়েজ/দুর্বল ট্রেন্ড, তাই WAIT",
+                            proximityWarningBn = warn,
+                            orderedChecks = ordered,
+                            checkReasonsBn = linesBn,
+                            agreeCount = pythonUpScore,
+                            hasStrongDisagree = false,
+                            availableCount = availableCount,
+                            unavailableCount = unavailableCount,
+                            upAgreeCount = callVotes,
+                            downAgreeCount = putVotes,
+                            summaryBn = summaryBn,
+                        )
                     }
+                    val conf = (if (hasResCaution) proposedConfidence - 4 else proposedConfidence)
+                        .coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
+                    val adxTag = when (adxAvailable?.regime) {
+                        AdxRegime.MEDIUM -> ", adx mid"
+                        AdxRegime.STRONG -> ", adx strong"
+                        else -> ""
+                    }
+                    val warnTag = if (hasResCaution) ", pullback warning" else ""
                     RuleGateOutcome(
                         direction = SignalDirection.CALL,
                         confidencePercent = conf,
-                        shortReason = shortDesc,
+                        shortReason = "score 3/3 up$adxTag$warnTag",
                         blockedReasonBn = null,
                         proximityWarningBn = warn,
                         orderedChecks = ordered,
@@ -201,28 +231,46 @@ object SignalRuleGate {
                         unavailableCount = unavailableCount,
                         upAgreeCount = callVotes,
                         downAgreeCount = putVotes,
-                        summaryBn = buildGateCountSummaryBn(
-                            orderedChecks = ordered,
-                            pythonUpScore = pythonUpScore,
-                            pythonDownScore = pythonDownScore,
-                            nearResistance = nearResistance,
-                            nearSupport = nearSupport,
-                        ),
+                        summaryBn = summaryBn,
                     )
                 }
                 pythonDownScore >= MIN_AGREEING_CHECKS && pythonUpScore == 0 -> {
-                    val warn = if (nearSupport) MSG_SUPPORT_PULLBACK_WARN_BN else existingPullbackWarningBn
-                    val conf = (if (nearSupport) proposedConfidence - 4 else proposedConfidence)
-                        .coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
-                    val shortDesc = if (nearSupport) {
-                        "score 3/3 down, pullback warning"
-                    } else {
-                        "score 3/3 down"
+                    val strongSupWarn = srDistanceInfo?.supportWarningBn()
+                    val warn = strongSupWarn
+                        ?: if (nearSupport) MSG_SUPPORT_PULLBACK_WARN_BN else existingPullbackWarningBn
+                    val hasSupCaution = strongSupWarn != null || nearSupport
+                    val adxAvailable = adxState as? AdxState.Available
+                    if (adxAvailable != null && adxAvailable.regime == AdxRegime.SIDEWAYS) {
+                        val adxFmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
+                        return RuleGateOutcome(
+                            direction = SignalDirection.WAIT,
+                            confidencePercent = 0,
+                            shortReason = "adx $adxFmt sideways wait",
+                            blockedReasonBn = "Python স্কোর DOWN $pythonDownScore/3 ছিল, কিন্তু ADX(14) $adxFmt (<20) — সাইডওয়েজ/দুর্বল ট্রেন্ড, তাই WAIT",
+                            proximityWarningBn = warn,
+                            orderedChecks = ordered,
+                            checkReasonsBn = linesBn,
+                            agreeCount = pythonDownScore,
+                            hasStrongDisagree = false,
+                            availableCount = availableCount,
+                            unavailableCount = unavailableCount,
+                            upAgreeCount = callVotes,
+                            downAgreeCount = putVotes,
+                            summaryBn = summaryBn,
+                        )
                     }
+                    val conf = (if (hasSupCaution) proposedConfidence - 4 else proposedConfidence)
+                        .coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
+                    val adxTag = when (adxAvailable?.regime) {
+                        AdxRegime.MEDIUM -> ", adx mid"
+                        AdxRegime.STRONG -> ", adx strong"
+                        else -> ""
+                    }
+                    val warnTag = if (hasSupCaution) ", pullback warning" else ""
                     RuleGateOutcome(
                         direction = SignalDirection.PUT,
                         confidencePercent = conf,
-                        shortReason = shortDesc,
+                        shortReason = "score 3/3 down$adxTag$warnTag",
                         blockedReasonBn = null,
                         proximityWarningBn = warn,
                         orderedChecks = ordered,
@@ -233,13 +281,7 @@ object SignalRuleGate {
                         unavailableCount = unavailableCount,
                         upAgreeCount = callVotes,
                         downAgreeCount = putVotes,
-                        summaryBn = buildGateCountSummaryBn(
-                            orderedChecks = ordered,
-                            pythonUpScore = pythonUpScore,
-                            pythonDownScore = pythonDownScore,
-                            nearResistance = nearResistance,
-                            nearSupport = nearSupport,
-                        ),
+                        summaryBn = summaryBn,
                     )
                 }
                 else -> {
@@ -389,6 +431,8 @@ object SignalRuleGate {
         pythonDownScore: Int? = null,
         nearResistance: Boolean = false,
         nearSupport: Boolean = false,
+        adxState: AdxState? = null,
+        srDistanceInfo: SrDistanceInfo? = null,
     ): String {
         val available = orderedChecks.filter { it.vote != CheckVote.UNAVAILABLE }
         val unavailable = orderedChecks.filter { it.vote == CheckVote.UNAVAILABLE }
@@ -408,16 +452,41 @@ object SignalRuleGate {
             return checkLine
         }
 
+        val adxAvailable = adxState as? AdxState.Available
+        val adxShortTag = when {
+            adxAvailable == null && adxState is AdxState.InsufficientCandles -> " • ADX নেই (<28 candle)"
+            adxAvailable == null && adxState is AdxState.Unavailable -> " • ADX নেই"
+            adxAvailable == null -> ""
+            adxAvailable.regime == AdxRegime.SIDEWAYS ->
+                " • ADX ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} (<20)"
+            adxAvailable.regime == AdxRegime.MEDIUM ->
+                " • ADX ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} (মাঝারি)"
+            else ->
+                " • ADX ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} (শক্তিশালী)"
+        }
+
         val scoreLine = when {
             pythonUpScore >= MIN_AGREEING_CHECKS && pythonDownScore == 0 -> {
-                val warnTag = if (nearResistance) " • ⚠️ resistance সতর্কতা" else ""
-                "Python স্কোর: UP $pythonUpScore/3$warnTag"
+                val hasWarn = nearResistance || srDistanceInfo?.isResistanceVeryClose == true
+                val warnTag = if (hasWarn) " • ⚠️ resistance সতর্কতা" else ""
+                if (adxAvailable != null && adxAvailable.regime == AdxRegime.SIDEWAYS) {
+                    val fmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
+                    "Python স্কোর: UP $pythonUpScore/3 → WAIT (ADX(14) $fmt <20)$warnTag"
+                } else {
+                    "Python স্কোর: UP $pythonUpScore/3$adxShortTag$warnTag"
+                }
             }
             pythonDownScore >= MIN_AGREEING_CHECKS && pythonUpScore == 0 -> {
-                val warnTag = if (nearSupport) " • ⚠️ support সতর্কতা" else ""
-                "Python স্কোর: DOWN $pythonDownScore/3$warnTag"
+                val hasWarn = nearSupport || srDistanceInfo?.isSupportVeryClose == true
+                val warnTag = if (hasWarn) " • ⚠️ support সতর্কতা" else ""
+                if (adxAvailable != null && adxAvailable.regime == AdxRegime.SIDEWAYS) {
+                    val fmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
+                    "Python স্কোর: DOWN $pythonDownScore/3 → WAIT (ADX(14) $fmt <20)$warnTag"
+                } else {
+                    "Python স্কোর: DOWN $pythonDownScore/3$adxShortTag$warnTag"
+                }
             }
-            else -> "Python স্কোর: UP $pythonUpScore/3, DOWN $pythonDownScore/3 (৩ হয়নি — WAIT)"
+            else -> "Python স্কোর: UP $pythonUpScore/3, DOWN $pythonDownScore/3 (৩ হয়নি — WAIT)$adxShortTag"
         }
         return "$scoreLine\n$checkLine"
     }
