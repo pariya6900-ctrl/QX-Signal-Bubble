@@ -41,8 +41,22 @@ class SignalVoiceSpeaker(context: Context) {
         val engine = tts ?: return
         if (!isReady) {
             pendingPhrase = text
+            pendingUseBengali = false
             return
         }
+        applyLanguage(engine, useBengali = false)
+        speakInternal(engine, text)
+    }
+
+    fun speakBengali(text: String) {
+        if (isShutdown || text.isBlank()) return
+        val engine = tts ?: return
+        if (!isReady) {
+            pendingPhrase = text
+            pendingUseBengali = true
+            return
+        }
+        applyLanguage(engine, useBengali = true)
         speakInternal(engine, text)
     }
 
@@ -71,12 +85,7 @@ class SignalVoiceSpeaker(context: Context) {
 
     private fun configureEngine(engine: TextToSpeech) {
         try {
-            val langResult = engine.setLanguage(Locale.US)
-            if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-                langResult == TextToSpeech.LANG_NOT_SUPPORTED
-            ) {
-                engine.language = Locale.getDefault()
-            }
+            applyLanguage(engine, useBengali = pendingUseBengali)
             engine.setSpeechRate(1.0f)
             engine.setPitch(1.0f)
             engine.setAudioAttributes(
@@ -89,12 +98,46 @@ class SignalVoiceSpeaker(context: Context) {
         }
     }
 
+    private fun applyLanguage(engine: TextToSpeech, useBengali: Boolean) {
+        try {
+            if (useBengali) {
+                val bnBd = Locale("bn", "BD")
+                val resBd = engine.setLanguage(bnBd)
+                if (resBd == TextToSpeech.LANG_MISSING_DATA ||
+                    resBd == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    val resBn = engine.setLanguage(Locale("bn"))
+                    if (resBn == TextToSpeech.LANG_MISSING_DATA ||
+                        resBn == TextToSpeech.LANG_NOT_SUPPORTED
+                    ) {
+                        val resEn = engine.setLanguage(Locale.US)
+                        if (resEn == TextToSpeech.LANG_MISSING_DATA ||
+                            resEn == TextToSpeech.LANG_NOT_SUPPORTED
+                        ) {
+                            engine.language = Locale.getDefault()
+                        }
+                    }
+                }
+            } else {
+                val langResult = engine.setLanguage(Locale.US)
+                if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                    langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    engine.language = Locale.getDefault()
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     private fun speakInternal(engine: TextToSpeech, text: String) {
         try {
             engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, UTTERANCE_ID)
         } catch (_: Exception) {
         }
     }
+
+    private var pendingUseBengali = false
 
     private companion object {
         const val UTTERANCE_ID = "qx_signal_announcement"

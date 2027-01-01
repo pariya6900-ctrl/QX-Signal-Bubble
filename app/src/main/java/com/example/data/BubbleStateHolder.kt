@@ -149,6 +149,31 @@ object BubbleStateHolder {
         _pairWinRates.value = SignalHistoryMath.computePairWinRates(updated)
     }
 
+    fun upsertTradingViewHistory(context: Context, entry: SignalHistoryEntry): SignalHistoryEntry {
+        val res = SignalHistoryStore.upsertTradingViewEntry(context, entry)
+        _historyEntries.value = res.entries
+        _pairWinRates.value = SignalHistoryMath.computePairWinRates(res.entries)
+        return res.entry
+    }
+
+    fun updateTradingViewHistoryResult(
+        context: Context,
+        entryId: String,
+        outcome: SignalOutcomeMark,
+        closePrice: Double?,
+        resultPending: Boolean,
+    ) {
+        val updated = SignalHistoryStore.updateTradingViewResult(
+            context = context,
+            entryId = entryId,
+            outcome = outcome,
+            closePrice = closePrice,
+            resultPending = resultPending,
+        )
+        _historyEntries.value = updated
+        _pairWinRates.value = SignalHistoryMath.computePairWinRates(updated)
+    }
+
     private fun recordSignalHistory(
         context: Context?,
         signal: SignalResult,

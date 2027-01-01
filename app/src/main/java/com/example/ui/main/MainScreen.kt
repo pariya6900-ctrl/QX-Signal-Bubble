@@ -74,7 +74,10 @@ import com.example.R
 import com.example.data.PairWinRateStat
 import com.example.data.ScreenConsentStatus
 import com.example.data.SignalHistoryEntry
+import com.example.data.SignalHistoryOrigin
 import com.example.data.SignalOutcomeMark
+import com.example.domain.TradingViewPair
+import com.example.domain.formatForexPrice
 import com.example.model.AnalysisSource
 import com.example.model.CandleTimeframe
 import com.example.model.SignalDirection
@@ -117,10 +120,12 @@ fun MainScreen(
     onToggleVoice: (Boolean) -> Unit = {},
     onSelectTimeframe: (CandleTimeframe) -> Unit = {},
     onMarkHistoryOutcome: (String, SignalOutcomeMark) -> Unit = { _, _ -> },
+    onRetryTradingViewResult: (String) -> Unit = {},
+    contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
 ) {
     Scaffold(
         containerColor = QxNavyDeep,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = contentWindowInsets,
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -191,6 +196,7 @@ fun MainScreen(
                     entries = historyEntries,
                     pairWinRates = pairWinRates,
                     onMarkOutcome = onMarkHistoryOutcome,
+                    onRetryTradingViewResult = onRetryTradingViewResult,
                 )
 
                 DisclaimerCard()
@@ -1070,6 +1076,7 @@ private fun SignalHistoryCard(
     entries: List<SignalHistoryEntry>,
     pairWinRates: List<PairWinRateStat>,
     onMarkOutcome: (String, SignalOutcomeMark) -> Unit,
+    onRetryTradingViewResult: (String) -> Unit = {},
 ) {
     var showAll by remember { mutableStateOf(false) }
     val visibleEntries = if (showAll || entries.size <= 10) entries else entries.take(10)
@@ -1164,6 +1171,7 @@ private fun SignalHistoryCard(
                     SignalHistoryRow(
                         entry = entry,
                         onMarkOutcome = onMarkOutcome,
+                        onRetryTradingViewResult = onRetryTradingViewResult,
                     )
                 }
 
@@ -1194,7 +1202,9 @@ private fun SignalHistoryCard(
 private fun SignalHistoryRow(
     entry: SignalHistoryEntry,
     onMarkOutcome: (String, SignalOutcomeMark) -> Unit,
+    onRetryTradingViewResult: (String) -> Unit = {},
 ) {
+    val isTv = entry.origin == SignalHistoryOrigin.TRADING_VIEW
     val dirColor = when (entry.direction) {
         SignalDirection.CALL -> QxGreen
         SignalDirection.PUT -> QxRed
@@ -1219,17 +1229,41 @@ private fun SignalHistoryRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isTv) {
+                        Surface(
+                            color = QxAmber.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, QxAmber.copy(alpha = 0.5f)),
+                        ) {
+                            Text(
+                                text = "ট্রেডিংভিউ",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = QxAmber,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${entry.pairLabel}  •  ${entry.timeframeLabel}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = QxTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
-                    text = "${entry.pairLabel}  •  ${entry.timeframeLabel}",
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    color = QxTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = formatDateTime(entry.timestampMillis),
+                    text = if (isTv && entry.entryTimeMillis != null && entry.endTimeMillis != null) {
+                        "${formatDateTime(entry.entryTimeMillis)} → ${formatHms(entry.endTimeMillis)}"
+                    } else {
+                        formatDateTime(entry.timestampMillis)
+                    },
                     fontFamily = JetBrainsMonoFontFamily,
                     fontSize = 9.sp,
                     color = QxTextMuted,
@@ -1246,6 +1280,75 @@ private fun SignalHistoryRow(
                 fontSize = 11.sp,
                 color = dirColor,
             )
+        }
+
+        if (isTv) {
+            val pair = remember(entry.pairSymbol, entry.pairLabel) {
+                TradingViewPair.fromDisplaySymbol(entry.pairSymbol ?: entry.pairLabel)
+            }
+            val entryFmt = entry.entryPrice?.let { px ->
+                if (pair != null) formatForexPrice(px, pair) else px.toString()
+            } ?: "—"
+            val closeFmt = entry.closePrice?.let { px ->
+                if (pair != null) formatForexPrice(px, pair) else px.toString()
+            } ?: "—"
+            val tvStatusText = when {
+                entry.direction == SignalDirection.WAIT -> "WAIT"
+                entry.outcome == SignalOutcomeMark.WIN -> "WIN ✅"
+                entry.outcome == SignalOutcomeMark.LOSS -> "LOSS ❌"
+                entry.outcome == SignalOutcomeMark.DRAW -> "DRAW"
+                entry.resultPending -> "অপেক্ষমান"
+                else -> "এন্ট্রি অসম্পূর্ণ"
+            }
+            val tvStatusColor = when (entry.outcome) {
+                SignalOutcomeMark.WIN -> QxGreen
+                SignalOutcomeMark.LOSS -> QxRed
+                SignalOutcomeMark.DRAW -> QxAmber
+                SignalOutcomeMark.UNMARKED -> if (entry.resultPending) QxAmber else QxTextMuted
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "এন্ট্রি: $entryFmt • ক্লোজ: $closeFmt",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    color = QxTextSecondary,
+                )
+                Text(
+                    text = tvStatusText,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    color = tvStatusColor,
+                )
+            }
+            if (entry.direction != SignalDirection.WAIT &&
+                entry.resultPending &&
+                entry.outcome == SignalOutcomeMark.UNMARKED &&
+                entry.entryPrice != null &&
+                (entry.endTimeMillis ?: Long.MAX_VALUE) <= System.currentTimeMillis()
+            ) {
+                OutlinedButton(
+                    onClick = { onRetryTradingViewResult(entry.id) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("history_tv_retry_${entry.id}"),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, QxAmber.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = QxAmber),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                ) {
+                    Text(
+                        text = "ফলাফল যাচাই",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         }
 
         if (showReasons && entry.checkReasonsBn.isNotEmpty()) {
@@ -1268,7 +1371,7 @@ private fun SignalHistoryRow(
             }
         }
 
-        if (entry.direction != SignalDirection.WAIT) {
+        if (!isTv && entry.direction != SignalDirection.WAIT) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

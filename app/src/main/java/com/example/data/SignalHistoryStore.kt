@@ -12,6 +12,12 @@ enum class SignalOutcomeMark {
     UNMARKED,
     WIN,
     LOSS,
+    DRAW,
+}
+
+enum class SignalHistoryOrigin {
+    QX_LOCAL,
+    TRADING_VIEW,
 }
 
 data class SignalHistoryEntry(
@@ -23,6 +29,18 @@ data class SignalHistoryEntry(
     val confidencePercent: Int?,
     val checkReasonsBn: List<String>,
     val outcome: SignalOutcomeMark = SignalOutcomeMark.UNMARKED,
+    val origin: SignalHistoryOrigin = SignalHistoryOrigin.QX_LOCAL,
+    val entryTimeMillis: Long? = null,
+    val endTimeMillis: Long? = null,
+    val entryPrice: Double? = null,
+    val closePrice: Double? = null,
+    val resultPending: Boolean = false,
+    val pairSymbol: String? = null,
+)
+
+data class HistoryUpsertResult(
+    val entry: SignalHistoryEntry,
+    val entries: List<SignalHistoryEntry>,
 )
 
 data class PairWinRateStat(
@@ -95,8 +113,14 @@ object SignalHistoryMath {
     fun dedupeKey(entry: SignalHistoryEntry): String {
         val pairKey = basePairKey(entry.pairLabel)
         val tfKey = normalizeTimeframeLabel(entry.timeframeLabel)
-        val bucketEnd = candleBucketEndMillis(entry.timestampMillis, tfKey)
-        return "$pairKey|$tfKey|$bucketEnd|${entry.direction.name}"
+        val bucketAnchor = if (entry.origin == SignalHistoryOrigin.TRADING_VIEW) {
+            entry.entryTimeMillis ?: entry.timestampMillis
+        } else {
+            entry.timestampMillis
+        }
+        val bucketEnd = candleBucketEndMillis(bucketAnchor, tfKey)
+        val prefix = if (entry.origin == SignalHistoryOrigin.TRADING_VIEW) "TV|" else ""
+        return "$prefix$pairKey|$tfKey|$bucketEnd|${entry.direction.name}"
     }
 
     fun mergeEntry(existing: SignalHistoryEntry, incoming: SignalHistoryEntry): SignalHistoryEntry {
@@ -114,12 +138,25 @@ object SignalHistoryMath {
                 basePairKey(older.pairLabel) == basePairKey(newer.pairLabel) -> older.pairLabel
             else -> newer.pairLabel
         }
+        val settled = preservedOutcome != SignalOutcomeMark.UNMARKED
+        val mergedPending = when {
+            existing.direction == SignalDirection.WAIT -> false
+            settled -> false
+            else -> incoming.resultPending || existing.resultPending
+        }
         return newer.copy(
             id = existing.id,
             pairLabel = preferredPair,
             outcome = preservedOutcome,
             checkReasonsBn = newer.checkReasonsBn.ifEmpty { older.checkReasonsBn },
             confidencePercent = newer.confidencePercent ?: older.confidencePercent,
+            origin = existing.origin,
+            entryTimeMillis = existing.entryTimeMillis ?: incoming.entryTimeMillis,
+            endTimeMillis = existing.endTimeMillis ?: incoming.endTimeMillis,
+            entryPrice = existing.entryPrice ?: incoming.entryPrice,
+            closePrice = existing.closePrice ?: incoming.closePrice,
+            resultPending = mergedPending,
+            pairSymbol = existing.pairSymbol ?: incoming.pairSymbol,
         )
     }
 
@@ -175,13 +212,13 @@ object SignalHistoryMath {
         val buckets = linkedMapOf<String, MutableCounts>()
         for (entry in entries) {
             if (entry.direction == SignalDirection.WAIT) continue
-            if (entry.outcome == SignalOutcomeMark.UNMARKED) continue
+            if (entry.outcome == SignalOutcomeMark.UNMARKED || entry.outcome == SignalOutcomeMark.DRAW) continue
             val key = normalizePair(entry.pairLabel)
             val counts = buckets.getOrPut(key) { MutableCounts() }
             when (entry.outcome) {
                 SignalOutcomeMark.WIN -> counts.wins++
                 SignalOutcomeMark.LOSS -> counts.losses++
-                SignalOutcomeMark.UNMARKED -> Unit
+                SignalOutcomeMark.UNMARKED, SignalOutcomeMark.DRAW -> Unit
             }
         }
 
@@ -214,6 +251,49 @@ object SignalHistoryMath {
                 entry
             }
         }
+    }
+
+    fun applyTradingViewResult(
+        entries: List<SignalHistoryEntry>,
+        entryId: String,
+        outcome: SignalOutcomeMark,
+        closePrice: Double?,
+        resultPending: Boolean,
+    ): List<SignalHistoryEntry> {
+        return entries.map { entry ->
+            if (entry.id == entryId && entry.origin == SignalHistoryOrigin.TRADING_VIEW) {
+                entry.copy(
+                    outcome = if (entry.direction == SignalDirection.WAIT) SignalOutcomeMark.UNMARKED else outcome,
+                    closePrice = closePrice?.takeIf { it.isFinite() } ?: entry.closePrice,
+                    resultPending = if (entry.direction == SignalDirection.WAIT) false else resultPending,
+                )
+            } else {
+                entry
+            }
+        }
+    }
+
+    fun upsertWithResult(
+        current: List<SignalHistoryEntry>,
+        incoming: SignalHistoryEntry,
+        maxEntries: Int = 200,
+    ): HistoryUpsertResult {
+        val cleaned = deduplicate(current, dropUnknown = true)
+        if (isUnknownPair(incoming.pairLabel)) {
+            return HistoryUpsertResult(entry = incoming, entries = cleaned)
+        }
+        val incomingKey = dedupeKey(incoming)
+        val byKey = linkedMapOf<String, SignalHistoryEntry>()
+        for (item in cleaned) {
+            byKey[dedupeKey(item)] = item
+        }
+        val existing = byKey[incomingKey]
+        val merged = if (existing == null) incoming else mergeEntry(existing, incoming)
+        byKey[incomingKey] = merged
+        val sorted = byKey.values
+            .sortedByDescending { it.timestampMillis }
+            .take(maxEntries)
+        return HistoryUpsertResult(entry = merged, entries = sorted)
     }
 
     fun createEntry(
@@ -268,6 +348,17 @@ object SignalHistoryCodec {
             sb.append("\"dir\":\"").append(entry.direction.name).append("\",")
             sb.append("\"conf\":").append(entry.confidencePercent?.toString() ?: "null").append(',')
             sb.append("\"outcome\":\"").append(entry.outcome.name).append("\",")
+            sb.append("\"origin\":\"").append(entry.origin.name).append("\",")
+            sb.append("\"entryTs\":").append(entry.entryTimeMillis?.toString() ?: "null").append(',')
+            sb.append("\"endTs\":").append(entry.endTimeMillis?.toString() ?: "null").append(',')
+            sb.append("\"entryPrice\":").append(formatNullableDouble(entry.entryPrice)).append(',')
+            sb.append("\"closePrice\":").append(formatNullableDouble(entry.closePrice)).append(',')
+            sb.append("\"pending\":").append(entry.resultPending).append(',')
+            if (entry.pairSymbol != null) {
+                sb.append("\"pairSym\":\"").append(escapeJson(entry.pairSymbol)).append("\",")
+            } else {
+                sb.append("\"pairSym\":null,")
+            }
             sb.append("\"checks\":[")
             entry.checkReasonsBn.forEachIndexed { cIdx, check ->
                 if (cIdx > 0) sb.append(',')
@@ -278,6 +369,9 @@ object SignalHistoryCodec {
         sb.append(']')
         return sb.toString()
     }
+
+    private fun formatNullableDouble(value: Double?): String =
+        if (value != null && value.isFinite()) value.toString() else "null"
 
     fun decode(raw: String?): List<SignalHistoryEntry> {
         if (raw.isNullOrBlank()) return emptyList()
@@ -310,6 +404,13 @@ object SignalHistoryCodec {
         var dir: SignalDirection? = null
         var conf: Int? = null
         var outcome = SignalOutcomeMark.UNMARKED
+        var origin = SignalHistoryOrigin.QX_LOCAL
+        var entryTs: Long? = null
+        var endTs: Long? = null
+        var entryPrice: Double? = null
+        var closePrice: Double? = null
+        var pending = false
+        var pairSym: String? = null
         var checks = emptyList<String>()
 
         while (idx < content.length) {
@@ -351,6 +452,14 @@ object SignalHistoryCodec {
                         "conf" -> conf = if (value == "null") null else value.toIntOrNull()
                         "outcome" -> outcome = runCatching { SignalOutcomeMark.valueOf(value) }
                             .getOrDefault(SignalOutcomeMark.UNMARKED)
+                        "origin" -> origin = runCatching { SignalHistoryOrigin.valueOf(value) }
+                            .getOrDefault(SignalHistoryOrigin.QX_LOCAL)
+                        "entryTs" -> entryTs = if (value == "null") null else value.toLongOrNull()
+                        "endTs" -> endTs = if (value == "null") null else value.toLongOrNull()
+                        "entryPrice" -> entryPrice = if (value == "null") null else value.toDoubleOrNull()?.takeIf { it.isFinite() }
+                        "closePrice" -> closePrice = if (value == "null") null else value.toDoubleOrNull()?.takeIf { it.isFinite() }
+                        "pending" -> pending = value.equals("true", ignoreCase = true)
+                        "pairSym" -> pairSym = if (value == "null" || value.isBlank()) null else value
                     }
                 }
             }
@@ -368,6 +477,13 @@ object SignalHistoryCodec {
             confidencePercent = conf,
             checkReasonsBn = checks,
             outcome = if (finalDir == SignalDirection.WAIT) SignalOutcomeMark.UNMARKED else outcome,
+            origin = origin,
+            entryTimeMillis = entryTs,
+            endTimeMillis = endTs,
+            entryPrice = entryPrice,
+            closePrice = closePrice,
+            resultPending = if (finalDir == SignalDirection.WAIT) false else pending,
+            pairSymbol = pairSym,
         )
     }
 
@@ -502,6 +618,36 @@ object SignalHistoryStore {
     ): List<SignalHistoryEntry> {
         val current = load(context)
         val updated = SignalHistoryMath.applyOutcome(current, entryId, newOutcome)
+        save(context, updated)
+        return updated
+    }
+
+    fun upsertTradingViewEntry(
+        context: Context,
+        entry: SignalHistoryEntry,
+    ): HistoryUpsertResult {
+        val current = load(context)
+        val normalized = entry.copy(origin = SignalHistoryOrigin.TRADING_VIEW)
+        val res = SignalHistoryMath.upsertWithResult(current = current, incoming = normalized, maxEntries = MAX_ENTRIES)
+        save(context, res.entries)
+        return res
+    }
+
+    fun updateTradingViewResult(
+        context: Context,
+        entryId: String,
+        outcome: SignalOutcomeMark,
+        closePrice: Double?,
+        resultPending: Boolean,
+    ): List<SignalHistoryEntry> {
+        val current = load(context)
+        val updated = SignalHistoryMath.applyTradingViewResult(
+            entries = current,
+            entryId = entryId,
+            outcome = outcome,
+            closePrice = closePrice,
+            resultPending = resultPending,
+        )
         save(context, updated)
         return updated
     }
