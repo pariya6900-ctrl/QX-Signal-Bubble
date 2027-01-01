@@ -26,11 +26,11 @@ data class ConfluenceCheckDetail(
  *    - EMA9 < EMA21  -> DOWN (+1 downScore)
  *    - unavailable/equal -> no score
  * 2. RSI 14:
- *    - > 68          -> forced WAIT (overbought), no score
- *    - < 32          -> forced WAIT (oversold), no score
- *    - 52 < RSI <= 68 -> UP   (+1 upScore)
- *    - 32 <= RSI < 48 -> DOWN (+1 downScore)
- *    - 48 <= RSI <= 52 -> neutral, no score
+ *    - > 68             -> forced WAIT (overbought), no score
+ *    - < 32             -> forced WAIT (oversold), no score
+ *    - 52 <= RSI <= 68  -> UP   (+1 upScore)
+ *    - 32 <= RSI <= 48  -> DOWN (+1 downScore)
+ *    - 48 < RSI < 52    -> neutral, no score
  * 3. Last CLOSED candle body ratio (body / full high-low range):
  *    - green & bodyRatio > 0.60 -> UP   (+1 upScore)
  *    - red   & bodyRatio > 0.60 -> DOWN (+1 downScore)
@@ -211,12 +211,12 @@ object LocalConfluenceScorer {
                 vote = ConfluenceVote.NONE,
                 reasonBn = "RSI14 $rsiText (<32 oversold, WAIT)",
             )
-            rsi14 > RSI_UPPER_MIN && rsi14 <= RSI_UPPER_MAX -> ConfluenceCheckDetail(
+            rsi14 >= RSI_UPPER_MIN && rsi14 <= RSI_UPPER_MAX -> ConfluenceCheckDetail(
                 name = "RSI 14",
                 vote = ConfluenceVote.UP,
                 reasonBn = "RSI14 $rsiText (52–68) → UP",
             )
-            rsi14 >= RSI_LOWER_MIN && rsi14 < RSI_LOWER_MAX -> ConfluenceCheckDetail(
+            rsi14 >= RSI_LOWER_MIN && rsi14 <= RSI_LOWER_MAX -> ConfluenceCheckDetail(
                 name = "RSI 14",
                 vote = ConfluenceVote.DOWN,
                 reasonBn = "RSI14 $rsiText (32–48) → DOWN",

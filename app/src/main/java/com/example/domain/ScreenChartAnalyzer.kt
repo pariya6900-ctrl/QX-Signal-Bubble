@@ -652,7 +652,7 @@ object ScreenChartAnalyzer {
         val srDistReasonBn = srDistanceInfo.reasonBnForSetup(srTarget)
         val srStrongWarnBn = srDistanceInfo.warningBnForSetup(srTarget)
 
-        // Check (b): Support / Resistance (distance in ATR units; <=0.25 ATR forces WAIT at score 3 via SignalRuleGate)
+        // Check (b): Support / Resistance (distance in ATR units + warning only — never blocks Python score 3)
         val baseSrCheck = when {
             nearResistance -> {
                 val upperRejected = lastClosed.upperWick >= (lastClosed.bodyHeight * 0.7).toInt() ||
@@ -731,7 +731,7 @@ object ScreenChartAnalyzer {
 
         val orderedChecks = listOf(trendCheck, srCheck, patternCheck, indicatorCheck)
 
-        // Decisive Python 3-factor score (subject to RSI >68/<32, ADX <25, and S/R <=0.25 ATR WAIT gates inside SignalRuleGate)
+        // Decisive Python 3-factor score (subject to RSI >68/<32 and ADX <20 WAIT gates; S/R <=0.25 ATR warns only)
         val proposedDirection = confluence.direction
 
         val callVotes = orderedChecks.count { it.vote == CheckVote.CALL }

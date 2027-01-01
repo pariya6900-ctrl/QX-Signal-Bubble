@@ -16,8 +16,9 @@ data class RelativeOhlcBar(
 )
 
 enum class AdxRegime {
-    SIDEWAYS, // ADX < 25 -> forces WAIT
-    STRONG,   // ADX >= 25
+    SIDEWAYS, // ADX < 20 -> forces WAIT
+    MEDIUM,   // 20 <= ADX < 25 -> allowed with caution
+    STRONG,   // ADX >= 25 -> strong trend
 }
 
 sealed interface AdxState {
@@ -31,10 +32,10 @@ sealed interface AdxState {
         val barCount: Int,
     ) : AdxState {
         val regime: AdxRegime
-            get() = if (value < TrendAndSrMetrics.ADX_MIN_TREND_THRESHOLD) {
-                AdxRegime.SIDEWAYS
-            } else {
-                AdxRegime.STRONG
+            get() = when {
+                value < TrendAndSrMetrics.ADX_SIDEWAYS_THRESHOLD -> AdxRegime.SIDEWAYS
+                value < TrendAndSrMetrics.ADX_STRONG_THRESHOLD -> AdxRegime.MEDIUM
+                else -> AdxRegime.STRONG
             }
 
         override val reasonBn: String
@@ -42,7 +43,9 @@ sealed interface AdxState {
                 val formatted = TrendAndSrMetrics.formatOneDecimal(value)
                 return when (regime) {
                     AdxRegime.SIDEWAYS ->
-                        "ADX(14) $formatted (<25) — দুর্বল/সাইডওয়েজ ট্রেন্ড, তাই WAIT"
+                        "ADX(14) $formatted (<20) — সাইডওয়েজ/দুর্বল ট্রেন্ড, তাই WAIT"
+                    AdxRegime.MEDIUM ->
+                        "ADX(14) $formatted (20–25) — মাঝারি ট্রেন্ড, সতর্ক থাকুন"
                     AdxRegime.STRONG ->
                         "ADX(14) $formatted (≥25) — শক্তিশালী ট্রেন্ড"
                 }
@@ -84,14 +87,14 @@ data class SrDistanceInfo(
         val dist = resistanceDistanceAtr ?: return null
         if (dist > TrendAndSrMetrics.SR_STRONG_PULLBACK_ATR) return null
         val fmt = TrendAndSrMetrics.formatTwoDecimals(dist)
-        return "resistance খুব কাছে ($fmt ATR ≤ 0.25 ATR) — pullback হতে পারে, তাই WAIT"
+        return "শক্তিশালী pullback সতর্কতা: resistance খুব কাছে ($fmt ATR ≤ 0.25 ATR)"
     }
 
     fun supportWarningBn(): String? {
         val dist = supportDistanceAtr ?: return null
         if (dist > TrendAndSrMetrics.SR_STRONG_PULLBACK_ATR) return null
         val fmt = TrendAndSrMetrics.formatTwoDecimals(dist)
-        return "support খুব কাছে ($fmt ATR ≤ 0.25 ATR) — pullback হতে পারে, তাই WAIT"
+        return "শক্তিশালী pullback সতর্কতা: support খুব কাছে ($fmt ATR ≤ 0.25 ATR)"
     }
 
     /**
@@ -168,7 +171,8 @@ object TrendAndSrMetrics {
     const val PERIOD = 14
     const val ATR_MIN_BARS = PERIOD + 1 // 15
     const val ADX_MIN_BARS = PERIOD * 2 // 28
-    const val ADX_MIN_TREND_THRESHOLD = 25.0
+    const val ADX_SIDEWAYS_THRESHOLD = 20.0
+    const val ADX_STRONG_THRESHOLD = 25.0
     const val SR_STRONG_PULLBACK_ATR = 0.25
     const val SR_CLUSTER_ATR_TOLERANCE = 0.35
     const val FLAT_EPSILON = 1e-9

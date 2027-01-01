@@ -50,23 +50,25 @@ class LocalConfluenceScorerTest {
     // --- 2. RSI 14 bands ---
 
     @Test
-    fun rsiCheck_respectsV115BandsNeutralAndExtremeWaitZones() {
-        // 52 < RSI <= 68 -> UP
+    fun rsiCheck_respectsV116InclusiveBandsNeutralAndExtremeWaitZones() {
+        // 52 to 68 inclusive -> UP
+        assertEquals(ConfluenceVote.UP, LocalConfluenceScorer.evaluateRsi14(52.0).vote)
         assertEquals(ConfluenceVote.UP, LocalConfluenceScorer.evaluateRsi14(52.1).vote)
         assertEquals(ConfluenceVote.UP, LocalConfluenceScorer.evaluateRsi14(62.4).vote)
         assertEquals(ConfluenceVote.UP, LocalConfluenceScorer.evaluateRsi14(68.0).vote)
         assertTrue(LocalConfluenceScorer.evaluateRsi14(62.4).reasonBn.contains("52–68"))
 
-        // 32 <= RSI < 48 -> DOWN
+        // 32 to 48 inclusive -> DOWN
         assertEquals(ConfluenceVote.DOWN, LocalConfluenceScorer.evaluateRsi14(32.0).vote)
         assertEquals(ConfluenceVote.DOWN, LocalConfluenceScorer.evaluateRsi14(41.5).vote)
         assertEquals(ConfluenceVote.DOWN, LocalConfluenceScorer.evaluateRsi14(47.9).vote)
+        assertEquals(ConfluenceVote.DOWN, LocalConfluenceScorer.evaluateRsi14(48.0).vote)
         assertTrue(LocalConfluenceScorer.evaluateRsi14(41.5).reasonBn.contains("32–48"))
 
-        // 48 <= RSI <= 52 -> neutral, NO score
-        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(48.0).vote)
+        // Strictly between 48 and 52 (exclusive) -> neutral, NO score
+        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(48.1).vote)
         assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(50.0).vote)
-        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(52.0).vote)
+        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(51.9).vote)
         assertTrue(LocalConfluenceScorer.evaluateRsi14(50.0).reasonBn.contains("48–52 নিরপেক্ষ"))
 
         // > 68 overbought -> WAIT, NO score

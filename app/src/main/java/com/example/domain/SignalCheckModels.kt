@@ -31,9 +31,9 @@ data class RuleGateOutcome(
  * 3. Exact check order: TREND, SUPPORT_RESISTANCE, PATTERN_3_CANDLE, INDICATORS.
  * 4. Python 3-factor score is decisive: score 3 -> CALL/PUT, below 3 -> WAIT.
  * 5. RSI(14) extreme gate: RSI > 68 (overbought) or RSI < 32 (oversold) forces WAIT.
- * 6. ADX(14) gate (when >=28 candles and valid): ADX < 25 forces WAIT even at score 3.
- * 7. S/R distance gate: UP within 0.25 ATR of resistance or DOWN within 0.25 ATR of support
- *    forces WAIT; missing ATR/level or zone-only proximity warns without blocking.
+ * 6. ADX(14) gate (when >=28 candles and valid): ADX < 20 forces WAIT even at score 3;
+ *    ADX 20–<25 allows score 3 with a medium-trend caution; ADX >= 25 marks strong trend.
+ * 7. S/R proximity and <=0.25 ATR distance WARN ONLY (never block score 3).
  * 8. Unavailable indicators/ADX/ATR are always honestly labeled in Bengali and never invented.
  */
 object SignalRuleGate {
@@ -182,13 +182,14 @@ object SignalRuleGate {
             )
         }
 
-        // Strict v1.15 Python 3-factor score path:
+        // Balanced v1.16 Python 3-factor score path:
         // 1. RSI > 68 (overbought) or RSI < 32 (oversold) -> ALWAYS WAIT with Bengali reason.
         // 2. score_up >= 3 (down == 0) / score_down >= 3 (up == 0):
-        //    - ADX(14) < 25 (when available from 28+ candles) -> WAIT.
-        //    - UP within 0.25 ATR of resistance / DOWN within 0.25 ATR of support -> WAIT.
-        //    - Missing ADX (<28 candles) or missing ATR/level do NOT block (honest Bengali note).
-        //    - Otherwise -> CALL / PUT!
+        //    - ADX(14) < 20 (when available from 28+ candles) -> WAIT.
+        //    - ADX(14) 20–<25 -> ALLOW with medium-trend caution.
+        //    - ADX(14) >= 25 -> ALLOW with strong-trend note.
+        //    - Missing ADX (<28 candles) -> ALLOW with honest Bengali note.
+        //    - S/R within 0.25 ATR or zone proximity -> WARNING ONLY (never blocks score 3).
         // 3. Score < 3 -> WAIT.
         if (pythonUpScore != null && pythonDownScore != null) {
             val validRsi = rsi14?.takeIf { it.isFinite() }
@@ -243,35 +244,18 @@ object SignalRuleGate {
 
             return when {
                 pythonUpScore >= MIN_AGREEING_CHECKS && pythonDownScore == 0 -> {
-                    val resBlockWarn = srDistanceInfo?.resistanceWarningBn()
-                    val warn = resBlockWarn
+                    val strongResWarn = srDistanceInfo?.resistanceWarningBn()
+                    val warn = strongResWarn
                         ?: if (nearResistance) MSG_RESISTANCE_PULLBACK_WARN_BN else existingPullbackWarningBn
+                    val hasResCaution = strongResWarn != null || nearResistance
                     val adxAvailable = adxState as? AdxState.Available
-                    val adxBlocks = adxAvailable != null && adxAvailable.value < TrendAndSrMetrics.ADX_MIN_TREND_THRESHOLD
-                    val srBlocks = resBlockWarn != null && srDistanceInfo.isResistanceVeryClose
-                    if (adxBlocks || srBlocks) {
-                        val blockers = buildList {
-                            if (adxBlocks) {
-                                val adxFmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
-                                add("ADX(14) $adxFmt (<25) — দুর্বল/সাইডওয়েজ ট্রেন্ড")
-                            }
-                            if (srBlocks) {
-                                val distFmt = TrendAndSrMetrics.formatTwoDecimals(
-                                    srDistanceInfo.resistanceDistanceAtr ?: 0.0,
-                                )
-                                add("resistance খুব কাছে ($distFmt ATR ≤ 0.25 ATR) — pullback হতে পারে")
-                            }
-                        }
-                        val shortDesc = when {
-                            adxBlocks && srBlocks -> "adx <25 & resistance wait"
-                            adxBlocks -> "adx ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} weak wait"
-                            else -> "resistance pullback wait"
-                        }
+                    if (adxAvailable != null && adxAvailable.regime == AdxRegime.SIDEWAYS) {
+                        val adxFmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
                         return RuleGateOutcome(
                             direction = SignalDirection.WAIT,
                             confidencePercent = 0,
-                            shortReason = shortDesc,
-                            blockedReasonBn = "Python স্কোর UP $pythonUpScore/3 ছিল, কিন্তু ${blockers.joinToString(" এবং ")}, তাই WAIT",
+                            shortReason = "adx $adxFmt sideways wait",
+                            blockedReasonBn = "Python স্কোর UP $pythonUpScore/3 ছিল, কিন্তু ADX(14) $adxFmt (<20) — সাইডওয়েজ/দুর্বল ট্রেন্ড, তাই WAIT",
                             proximityWarningBn = warn,
                             orderedChecks = ordered,
                             checkReasonsBn = linesBn,
@@ -284,10 +268,14 @@ object SignalRuleGate {
                             summaryBn = summaryBn,
                         )
                     }
-                    val conf = (if (nearResistance) proposedConfidence - 4 else proposedConfidence)
+                    val conf = (if (hasResCaution) proposedConfidence - 4 else proposedConfidence)
                         .coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
-                    val adxTag = if (adxAvailable != null) ", adx strong" else ""
-                    val warnTag = if (nearResistance) ", pullback warning" else ""
+                    val adxTag = when (adxAvailable?.regime) {
+                        AdxRegime.MEDIUM -> ", adx mid"
+                        AdxRegime.STRONG -> ", adx strong"
+                        else -> ""
+                    }
+                    val warnTag = if (hasResCaution) ", pullback warning" else ""
                     RuleGateOutcome(
                         direction = SignalDirection.CALL,
                         confidencePercent = conf,
@@ -306,35 +294,18 @@ object SignalRuleGate {
                     )
                 }
                 pythonDownScore >= MIN_AGREEING_CHECKS && pythonUpScore == 0 -> {
-                    val supBlockWarn = srDistanceInfo?.supportWarningBn()
-                    val warn = supBlockWarn
+                    val strongSupWarn = srDistanceInfo?.supportWarningBn()
+                    val warn = strongSupWarn
                         ?: if (nearSupport) MSG_SUPPORT_PULLBACK_WARN_BN else existingPullbackWarningBn
+                    val hasSupCaution = strongSupWarn != null || nearSupport
                     val adxAvailable = adxState as? AdxState.Available
-                    val adxBlocks = adxAvailable != null && adxAvailable.value < TrendAndSrMetrics.ADX_MIN_TREND_THRESHOLD
-                    val srBlocks = supBlockWarn != null && srDistanceInfo.isSupportVeryClose
-                    if (adxBlocks || srBlocks) {
-                        val blockers = buildList {
-                            if (adxBlocks) {
-                                val adxFmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
-                                add("ADX(14) $adxFmt (<25) — দুর্বল/সাইডওয়েজ ট্রেন্ড")
-                            }
-                            if (srBlocks) {
-                                val distFmt = TrendAndSrMetrics.formatTwoDecimals(
-                                    srDistanceInfo.supportDistanceAtr ?: 0.0,
-                                )
-                                add("support খুব কাছে ($distFmt ATR ≤ 0.25 ATR) — pullback হতে পারে")
-                            }
-                        }
-                        val shortDesc = when {
-                            adxBlocks && srBlocks -> "adx <25 & support wait"
-                            adxBlocks -> "adx ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} weak wait"
-                            else -> "support pullback wait"
-                        }
+                    if (adxAvailable != null && adxAvailable.regime == AdxRegime.SIDEWAYS) {
+                        val adxFmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
                         return RuleGateOutcome(
                             direction = SignalDirection.WAIT,
                             confidencePercent = 0,
-                            shortReason = shortDesc,
-                            blockedReasonBn = "Python স্কোর DOWN $pythonDownScore/3 ছিল, কিন্তু ${blockers.joinToString(" এবং ")}, তাই WAIT",
+                            shortReason = "adx $adxFmt sideways wait",
+                            blockedReasonBn = "Python স্কোর DOWN $pythonDownScore/3 ছিল, কিন্তু ADX(14) $adxFmt (<20) — সাইডওয়েজ/দুর্বল ট্রেন্ড, তাই WAIT",
                             proximityWarningBn = warn,
                             orderedChecks = ordered,
                             checkReasonsBn = linesBn,
@@ -347,10 +318,14 @@ object SignalRuleGate {
                             summaryBn = summaryBn,
                         )
                     }
-                    val conf = (if (nearSupport) proposedConfidence - 4 else proposedConfidence)
+                    val conf = (if (hasSupCaution) proposedConfidence - 4 else proposedConfidence)
                         .coerceIn(MIN_DIRECTIONAL_CONF, MAX_CONF)
-                    val adxTag = if (adxAvailable != null) ", adx strong" else ""
-                    val warnTag = if (nearSupport) ", pullback warning" else ""
+                    val adxTag = when (adxAvailable?.regime) {
+                        AdxRegime.MEDIUM -> ", adx mid"
+                        AdxRegime.STRONG -> ", adx strong"
+                        else -> ""
+                    }
+                    val warnTag = if (hasSupCaution) ", pullback warning" else ""
                     RuleGateOutcome(
                         direction = SignalDirection.PUT,
                         confidencePercent = conf,
@@ -552,7 +527,9 @@ object SignalRuleGate {
             adxAvailable == null && adxState is AdxState.Unavailable -> " • ADX নেই"
             adxAvailable == null -> ""
             adxAvailable.regime == AdxRegime.SIDEWAYS ->
-                " • ADX ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} (<25)"
+                " • ADX ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} (<20)"
+            adxAvailable.regime == AdxRegime.MEDIUM ->
+                " • ADX ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} (মাঝারি)"
             else ->
                 " • ADX ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} (শক্তিশালী)"
         }
@@ -561,34 +538,22 @@ object SignalRuleGate {
             rsiExtremeTag != null ->
                 "Python স্কোর: UP $pythonUpScore/3, DOWN $pythonDownScore/3 → WAIT ($rsiExtremeTag)$adxShortTag"
             pythonUpScore >= MIN_AGREEING_CHECKS && pythonDownScore == 0 -> {
-                val adxBlocks = adxAvailable != null && adxAvailable.value < TrendAndSrMetrics.ADX_MIN_TREND_THRESHOLD
-                val srBlocks = srDistanceInfo?.isResistanceVeryClose == true
-                if (adxBlocks || srBlocks) {
-                    val parts = buildList {
-                        if (adxBlocks) add("ADX(14) ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} <25")
-                        if (srBlocks) {
-                            add("resistance ${TrendAndSrMetrics.formatTwoDecimals(srDistanceInfo.resistanceDistanceAtr ?: 0.0)} ATR")
-                        }
-                    }
-                    "Python স্কোর: UP $pythonUpScore/3 → WAIT (${parts.joinToString(", ")})"
+                val hasWarn = nearResistance || srDistanceInfo?.isResistanceVeryClose == true
+                val warnTag = if (hasWarn) " • ⚠️ resistance সতর্কতা" else ""
+                if (adxAvailable != null && adxAvailable.regime == AdxRegime.SIDEWAYS) {
+                    val fmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
+                    "Python স্কোর: UP $pythonUpScore/3 → WAIT (ADX(14) $fmt <20)$warnTag"
                 } else {
-                    val warnTag = if (nearResistance) " • ⚠️ resistance সতর্কতা" else ""
                     "Python স্কোর: UP $pythonUpScore/3$adxShortTag$warnTag"
                 }
             }
             pythonDownScore >= MIN_AGREEING_CHECKS && pythonUpScore == 0 -> {
-                val adxBlocks = adxAvailable != null && adxAvailable.value < TrendAndSrMetrics.ADX_MIN_TREND_THRESHOLD
-                val srBlocks = srDistanceInfo?.isSupportVeryClose == true
-                if (adxBlocks || srBlocks) {
-                    val parts = buildList {
-                        if (adxBlocks) add("ADX(14) ${TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)} <25")
-                        if (srBlocks) {
-                            add("support ${TrendAndSrMetrics.formatTwoDecimals(srDistanceInfo.supportDistanceAtr ?: 0.0)} ATR")
-                        }
-                    }
-                    "Python স্কোর: DOWN $pythonDownScore/3 → WAIT (${parts.joinToString(", ")})"
+                val hasWarn = nearSupport || srDistanceInfo?.isSupportVeryClose == true
+                val warnTag = if (hasWarn) " • ⚠️ support সতর্কতা" else ""
+                if (adxAvailable != null && adxAvailable.regime == AdxRegime.SIDEWAYS) {
+                    val fmt = TrendAndSrMetrics.formatOneDecimal(adxAvailable.value)
+                    "Python স্কোর: DOWN $pythonDownScore/3 → WAIT (ADX(14) $fmt <20)$warnTag"
                 } else {
-                    val warnTag = if (nearSupport) " • ⚠️ support সতর্কতা" else ""
                     "Python স্কোর: DOWN $pythonDownScore/3$adxShortTag$warnTag"
                 }
             }
