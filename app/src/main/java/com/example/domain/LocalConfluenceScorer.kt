@@ -26,17 +26,19 @@ data class ConfluenceCheckDetail(
  *    - EMA9 < EMA21  -> DOWN (+1 downScore)
  *    - unavailable/equal -> no score
  * 2. RSI 14:
- *    - 50 < RSI < 70 -> UP   (+1 upScore)
- *    - 30 < RSI < 50 -> DOWN (+1 downScore)
- *    - otherwise (<=30, ==50, >=70, or unavailable) -> no score
+ *    - > 68          -> forced WAIT (overbought), no score
+ *    - < 32          -> forced WAIT (oversold), no score
+ *    - 52 < RSI <= 68 -> UP   (+1 upScore)
+ *    - 32 <= RSI < 48 -> DOWN (+1 downScore)
+ *    - 48 <= RSI <= 52 -> neutral, no score
  * 3. Last CLOSED candle body ratio (body / full high-low range):
  *    - green & bodyRatio > 0.60 -> UP   (+1 upScore)
  *    - red   & bodyRatio > 0.60 -> DOWN (+1 downScore)
  *    - otherwise (<=0.60 or invalid) -> no score
  *
- * Signal output (decisive):
- * - UP (CALL)   when upScore >= 3 (and downScore == 0); S/R proximity only warns
- * - DOWN (PUT)  when downScore >= 3 (and upScore == 0); S/R proximity only warns
+ * Signal output (passed to SignalRuleGate for final RSI/ADX/S/R WAIT gates):
+ * - UP (CALL)   when upScore >= 3 (and downScore == 0)
+ * - DOWN (PUT)  when downScore >= 3 (and upScore == 0)
  * - WAIT        otherwise
  *
  * Honesty rule:
@@ -64,10 +66,12 @@ data class LocalConfluenceResult(
 object LocalConfluenceScorer {
     const val MIN_CONFLUENCE_SCORE = 3
     const val STRONG_BODY_RATIO_THRESHOLD = 0.60
-    const val RSI_UPPER_MIN = 50.0
-    const val RSI_UPPER_MAX = 70.0
-    const val RSI_LOWER_MIN = 30.0
-    const val RSI_LOWER_MAX = 50.0
+    const val RSI_OVERBOUGHT_WAIT = 68.0
+    const val RSI_OVERSOLD_WAIT = 32.0
+    const val RSI_UPPER_MIN = 52.0
+    const val RSI_UPPER_MAX = 68.0
+    const val RSI_LOWER_MIN = 32.0
+    const val RSI_LOWER_MAX = 48.0
 
     fun evaluate(
         ema9: Double?,
@@ -197,30 +201,30 @@ object LocalConfluenceScorer {
         }
         val rsiText = formatOneDecimal(rsi14)
         return when {
-            rsi14 > RSI_UPPER_MIN && rsi14 < RSI_UPPER_MAX -> ConfluenceCheckDetail(
+            rsi14 > RSI_OVERBOUGHT_WAIT -> ConfluenceCheckDetail(
+                name = "RSI 14",
+                vote = ConfluenceVote.NONE,
+                reasonBn = "RSI14 $rsiText (>68 overbought, WAIT)",
+            )
+            rsi14 < RSI_OVERSOLD_WAIT -> ConfluenceCheckDetail(
+                name = "RSI 14",
+                vote = ConfluenceVote.NONE,
+                reasonBn = "RSI14 $rsiText (<32 oversold, WAIT)",
+            )
+            rsi14 > RSI_UPPER_MIN && rsi14 <= RSI_UPPER_MAX -> ConfluenceCheckDetail(
                 name = "RSI 14",
                 vote = ConfluenceVote.UP,
-                reasonBn = "RSI14 $rsiText (৫০–৭০) → UP",
+                reasonBn = "RSI14 $rsiText (52–68) → UP",
             )
-            rsi14 > RSI_LOWER_MIN && rsi14 < RSI_LOWER_MAX -> ConfluenceCheckDetail(
+            rsi14 >= RSI_LOWER_MIN && rsi14 < RSI_LOWER_MAX -> ConfluenceCheckDetail(
                 name = "RSI 14",
                 vote = ConfluenceVote.DOWN,
-                reasonBn = "RSI14 $rsiText (৩০–৫০) → DOWN",
-            )
-            rsi14 >= RSI_UPPER_MAX -> ConfluenceCheckDetail(
-                name = "RSI 14",
-                vote = ConfluenceVote.NONE,
-                reasonBn = "RSI14 $rsiText (≥৭০ overbought, স্কোর নেই)",
-            )
-            rsi14 <= RSI_LOWER_MIN -> ConfluenceCheckDetail(
-                name = "RSI 14",
-                vote = ConfluenceVote.NONE,
-                reasonBn = "RSI14 $rsiText (≤৩০ oversold, স্কোর নেই)",
+                reasonBn = "RSI14 $rsiText (32–48) → DOWN",
             )
             else -> ConfluenceCheckDetail(
                 name = "RSI 14",
                 vote = ConfluenceVote.NONE,
-                reasonBn = "RSI14 $rsiText (=৫০ নিরপেক্ষ, স্কোর নেই)",
+                reasonBn = "RSI14 $rsiText (48–52 নিরপেক্ষ, স্কোর নেই)",
             )
         }
     }

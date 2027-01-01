@@ -63,7 +63,7 @@ class TrendAndSrMetricsTest {
         assertEquals(AdxRegime.STRONG, trendAdx.regime)
         assertEquals(AdxRegime.SIDEWAYS, sideAdx.regime)
         assertTrue(trendAdx.reasonBn.contains("শক্তিশালী ট্রেন্ড"))
-        assertTrue(sideAdx.reasonBn.contains("সাইডওয়েজ/দুর্বল ট্রেন্ড"))
+        assertTrue(sideAdx.reasonBn.contains("দুর্বল/সাইডওয়েজ ট্রেন্ড"))
     }
 
     @Test
@@ -149,8 +149,8 @@ class TrendAndSrMetricsTest {
         assertEquals(88.0, sr.nearestSupport!!, 0.5)
         assertTrue("Expected resistance distance <= 0.25 ATR, got ${sr.resistanceDistanceAtr}", sr.isResistanceVeryClose)
         assertFalse(sr.isSupportVeryClose)
-        assertTrue(sr.reasonBnForSetup(SrTargetDirection.UP).contains("শক্তিশালী pullback সতর্কতা"))
-        assertTrue(sr.reasonBnForSetup(SrTargetDirection.UP).contains("resistance"))
+        assertTrue(sr.reasonBnForSetup(SrTargetDirection.UP).contains("resistance খুব কাছে"))
+        assertTrue(sr.reasonBnForSetup(SrTargetDirection.UP).contains("pullback হতে পারে, তাই WAIT"))
         assertTrue(sr.reasonBnForSetup(SrTargetDirection.DOWN).startsWith("Support দূরত্ব:"))
         assertTrue(sr.reasonBnForSetup(SrTargetDirection.NEUTRAL).contains("Resistance দূরত্ব:"))
         assertTrue(sr.reasonBnForSetup(SrTargetDirection.NEUTRAL).contains("Support দূরত্ব:"))
@@ -172,11 +172,106 @@ class TrendAndSrMetricsTest {
         )
     }
 
-    // --- 3. Rule gate: ADX < 20, 20-<25, >=25, unavailable, score < 3, <=0.25 ATR warnings ---
+    // --- 3. Rule gate: RSI >68/<32, ADX <25, >=25, unavailable, score <3, S/R <=0.25 ATR WAIT ---
 
     @Test
-    fun ruleGate_score3WithAdxBelow20_forcesWaitAndVoiceDoesNotSpeakUpOrDown() {
-        val sidewaysAdx = AdxState.Available(value = 16.4, plusDi = 18.0, minusDi = 17.2, barCount = 35)
+    fun ruleGate_rsiOverboughtAndOversold_forceWaitWithValueInBengali() {
+        val strongAdx = AdxState.Available(value = 28.7, plusDi = 32.0, minusDi = 11.0, barCount = 35)
+        val overbought = SignalRuleGate.evaluate(
+            visibleClosedCandles = 35,
+            isChartClear = true,
+            nearResistance = false,
+            nearSupport = false,
+            checks = sampleUpChecks(),
+            proposedDirection = SignalDirection.CALL,
+            proposedConfidence = 80,
+            pythonUpScore = 3,
+            pythonDownScore = 0,
+            adxState = strongAdx,
+            rsi14 = 68.1,
+        )
+        assertEquals(SignalDirection.WAIT, overbought.direction)
+        assertEquals(0, overbought.confidencePercent)
+        assertTrue(overbought.blockedReasonBn?.contains("RSI(14) 68.1 (>68)") == true)
+        assertTrue(overbought.blockedReasonBn?.contains("overbought") == true)
+        assertTrue(overbought.summaryBn.contains("WAIT (RSI(14) 68.1 >68)"))
+
+        val oversold = SignalRuleGate.evaluate(
+            visibleClosedCandles = 35,
+            isChartClear = true,
+            nearResistance = false,
+            nearSupport = false,
+            checks = sampleDownChecks(),
+            proposedDirection = SignalDirection.PUT,
+            proposedConfidence = 80,
+            pythonUpScore = 0,
+            pythonDownScore = 3,
+            adxState = strongAdx,
+            rsi14 = 31.9,
+        )
+        assertEquals(SignalDirection.WAIT, oversold.direction)
+        assertEquals(0, oversold.confidencePercent)
+        assertTrue(oversold.blockedReasonBn?.contains("RSI(14) 31.9 (<32)") == true)
+        assertTrue(oversold.blockedReasonBn?.contains("oversold") == true)
+        assertTrue(oversold.summaryBn.contains("WAIT (RSI(14) 31.9 <32)"))
+
+        // Exact allowed boundaries: 68.0 UP and 32.0 DOWN pass
+        val upperOk = SignalRuleGate.evaluate(
+            visibleClosedCandles = 35,
+            isChartClear = true,
+            nearResistance = false,
+            nearSupport = false,
+            checks = sampleUpChecks(),
+            proposedDirection = SignalDirection.CALL,
+            proposedConfidence = 80,
+            pythonUpScore = 3,
+            pythonDownScore = 0,
+            adxState = strongAdx,
+            rsi14 = 68.0,
+        )
+        assertEquals(SignalDirection.CALL, upperOk.direction)
+
+        val lowerOk = SignalRuleGate.evaluate(
+            visibleClosedCandles = 35,
+            isChartClear = true,
+            nearResistance = false,
+            nearSupport = false,
+            checks = sampleDownChecks(),
+            proposedDirection = SignalDirection.PUT,
+            proposedConfidence = 79,
+            pythonUpScore = 0,
+            pythonDownScore = 3,
+            adxState = strongAdx,
+            rsi14 = 32.0,
+        )
+        assertEquals(SignalDirection.PUT, lowerOk.direction)
+
+        // Voice stays silent on RSI-forced WAIT
+        val raw = ScreenChartAnalyzer.analyzeCroppedPixels(
+            pixels = buildRisingNearResistancePixels(closedCount = 30).pixels,
+            cropW = 660,
+            cropH = 240,
+            detectedPairLabel = "EUR/USD (OTC)",
+        )
+        assertTrue(raw is ScreenChartOutcome.Success)
+        val waitResult = (raw as ScreenChartOutcome.Success).signal.copy(
+            direction = overbought.direction,
+            confidencePercent = overbought.confidencePercent,
+            shortReason = overbought.shortReason,
+            failedReasons = listOfNotNull(overbought.blockedReasonBn),
+            gateSummaryBn = overbought.summaryBn,
+            checkReasonsBn = overbought.checkReasonsBn,
+        )
+        val voice = VoiceAnnouncementPolicy()
+        assertNull(voice.evaluateScheduledCandle(waitResult, minuteIndex = 101L, periodKey = "1m:6060000"))
+        val entry = SignalHistoryMath.createEntry(waitResult, "1m")
+        assertEquals(SignalDirection.WAIT, entry.direction)
+        assertTrue(entry.checkReasonsBn.first().contains("WAIT (RSI(14) 68.1 >68)"))
+    }
+
+    @Test
+    fun ruleGate_score3WithAdxBelow25_forcesWaitAndVoiceDoesNotSpeakUpOrDown() {
+        val weakAdx = AdxState.Available(value = 22.3, plusDi = 22.0, minusDi = 16.0, barCount = 35)
         val srInfo = SrDistanceInfo(
             atr14 = 4.0,
             lastClose = 119.4,
@@ -195,16 +290,18 @@ class TrendAndSrMetricsTest {
             proposedConfidence = 80,
             pythonUpScore = 3,
             pythonDownScore = 0,
-            adxState = sidewaysAdx,
+            adxState = weakAdx,
             srDistanceInfo = srInfo,
+            rsi14 = 58.0,
         )
         assertEquals(SignalDirection.WAIT, outcome.direction)
         assertEquals(0, outcome.confidencePercent)
-        assertTrue(outcome.blockedReasonBn?.contains("Python স্কোর UP 3/3 ছিল, কিন্তু ADX(14) 16.4 (<20)") == true)
-        assertTrue(outcome.summaryBn.contains("Python স্কোর: UP 3/3 → WAIT (ADX(14) 16.4 <20)"))
-        assertTrue(outcome.proximityWarningBn?.contains("শক্তিশালী pullback সতর্কতা") == true)
+        assertTrue(outcome.blockedReasonBn?.contains("Python স্কোর UP 3/3 ছিল, কিন্তু ADX(14) 22.3 (<25)") == true)
+        assertTrue(outcome.blockedReasonBn?.contains("resistance খুব কাছে (0.15 ATR ≤ 0.25 ATR)") == true)
+        assertTrue(outcome.summaryBn.contains("Python স্কোর: UP 3/3 → WAIT (ADX(14) 22.3 <25, resistance 0.15 ATR)"))
+        assertTrue(outcome.proximityWarningBn?.contains("resistance খুব কাছে") == true)
 
-        // Verify VoiceAnnouncementPolicy never speaks UP/DOWN when ADX forced WAIT
+        // Verify VoiceAnnouncementPolicy never speaks UP/DOWN when ADX/SR forced WAIT
         val signal = ScreenChartAnalyzer.analyzeCroppedPixels(
             pixels = buildRisingNearResistancePixels(closedCount = 30).pixels,
             cropW = 660,
@@ -223,16 +320,17 @@ class TrendAndSrMetricsTest {
         val voice = VoiceAnnouncementPolicy()
         assertNull(voice.evaluateScheduledCandle(waitResult, minuteIndex = 100L, periodKey = "1m:6000000"))
 
-        // Verify history entry saves the ADX-forced WAIT explanation
+        // Verify history entry saves the ADX/SR-forced WAIT explanation
         val historyEntry = SignalHistoryMath.createEntry(waitResult, "1m")
         assertEquals(SignalDirection.WAIT, historyEntry.direction)
-        assertTrue(historyEntry.checkReasonsBn.first().contains("WAIT (ADX(14) 16.4 <20)"))
+        assertTrue(historyEntry.checkReasonsBn.first().contains("WAIT (ADX(14) 22.3 <25"))
     }
 
     @Test
-    fun ruleGate_score3WithAdxStrongAndMedium_returnsUpAndDownWithCorrectNotes() {
+    fun ruleGate_score3WithAdxStrongPassesAndBelow25Waits() {
         val strongAdx = AdxState.Available(value = 28.7, plusDi = 32.0, minusDi = 11.0, barCount = 35)
-        val mediumAdx = AdxState.Available(value = 22.3, plusDi = 24.0, minusDi = 15.0, barCount = 35)
+        val boundaryPassAdx = AdxState.Available(value = 25.0, plusDi = 26.0, minusDi = 13.0, barCount = 35)
+        val boundaryFailAdx = AdxState.Available(value = 24.9, plusDi = 25.0, minusDi = 14.0, barCount = 35)
 
         val upStrong = SignalRuleGate.evaluate(
             visibleClosedCandles = 35,
@@ -245,6 +343,7 @@ class TrendAndSrMetricsTest {
             pythonUpScore = 3,
             pythonDownScore = 0,
             adxState = strongAdx,
+            rsi14 = 58.0,
         )
         assertEquals(SignalDirection.CALL, upStrong.direction)
         assertEquals(80, upStrong.confidencePercent)
@@ -261,12 +360,13 @@ class TrendAndSrMetricsTest {
             pythonUpScore = 0,
             pythonDownScore = 3,
             adxState = strongAdx,
+            rsi14 = 41.0,
         )
         assertEquals(SignalDirection.PUT, downStrong.direction)
         assertEquals(79, downStrong.confidencePercent)
         assertTrue(downStrong.summaryBn.contains("ADX 28.7 (শক্তিশালী)"))
 
-        val upMedium = SignalRuleGate.evaluate(
+        val at25 = SignalRuleGate.evaluate(
             visibleClosedCandles = 35,
             isChartClear = true,
             nearResistance = false,
@@ -276,11 +376,27 @@ class TrendAndSrMetricsTest {
             proposedConfidence = 76,
             pythonUpScore = 3,
             pythonDownScore = 0,
-            adxState = mediumAdx,
+            adxState = boundaryPassAdx,
+            rsi14 = 58.0,
         )
-        assertEquals(SignalDirection.CALL, upMedium.direction)
-        assertTrue(upMedium.summaryBn.contains("ADX 22.3 (মাঝারি)"))
-        assertTrue(upMedium.shortReason.contains("adx mid"))
+        assertEquals(SignalDirection.CALL, at25.direction)
+
+        val below25 = SignalRuleGate.evaluate(
+            visibleClosedCandles = 35,
+            isChartClear = true,
+            nearResistance = false,
+            nearSupport = false,
+            checks = sampleUpChecks(),
+            proposedDirection = SignalDirection.CALL,
+            proposedConfidence = 76,
+            pythonUpScore = 3,
+            pythonDownScore = 0,
+            adxState = boundaryFailAdx,
+            rsi14 = 58.0,
+        )
+        assertEquals(SignalDirection.WAIT, below25.direction)
+        assertEquals(0, below25.confidencePercent)
+        assertTrue(below25.blockedReasonBn?.contains("ADX(14) 24.9 (<25)") == true)
     }
 
     @Test
@@ -297,6 +413,7 @@ class TrendAndSrMetricsTest {
             pythonUpScore = 3,
             pythonDownScore = 0,
             adxState = missingAdx,
+            rsi14 = 58.0,
         )
         assertEquals(SignalDirection.CALL, outcome.direction)
         assertEquals(77, outcome.confidencePercent)
@@ -317,6 +434,7 @@ class TrendAndSrMetricsTest {
             pythonUpScore = 2,
             pythonDownScore = 0,
             adxState = strongAdx,
+            rsi14 = 58.0,
         )
         assertEquals(SignalDirection.WAIT, outcome.direction)
         assertEquals(0, outcome.confidencePercent)
@@ -325,7 +443,7 @@ class TrendAndSrMetricsTest {
     }
 
     @Test
-    fun ruleGate_score3Within025AtrOfResistanceOrSupport_returnsSignalWithStrongWarning() {
+    fun ruleGate_score3Within025AtrOfResistanceOrSupport_forcesWaitWithPullbackReason() {
         val strongAdx = AdxState.Available(value = 27.5, plusDi = 30.0, minusDi = 12.0, barCount = 35)
         val closeRes = SrDistanceInfo(
             atr14 = 4.0,
@@ -335,7 +453,7 @@ class TrendAndSrMetricsTest {
             resistanceDistanceAtr = 0.20,
             supportDistanceAtr = 4.80,
         )
-        val up = SignalRuleGate.evaluate(
+        val upBlocked = SignalRuleGate.evaluate(
             visibleClosedCandles = 35,
             isChartClear = true,
             nearResistance = true,
@@ -347,11 +465,50 @@ class TrendAndSrMetricsTest {
             pythonDownScore = 0,
             adxState = strongAdx,
             srDistanceInfo = closeRes,
+            rsi14 = 58.0,
         )
-        assertEquals(SignalDirection.CALL, up.direction)
-        assertEquals(76, up.confidencePercent)
-        assertTrue(up.proximityWarningBn?.contains("শক্তিশালী pullback সতর্কতা") == true)
-        assertTrue(up.proximityWarningBn?.contains("0.20 ATR") == true)
+        assertEquals(SignalDirection.WAIT, upBlocked.direction)
+        assertEquals(0, upBlocked.confidencePercent)
+        assertTrue(upBlocked.blockedReasonBn?.contains("resistance খুব কাছে (0.20 ATR ≤ 0.25 ATR)") == true)
+        assertTrue(upBlocked.summaryBn.contains("WAIT (resistance 0.20 ATR)"))
+
+        val exactBoundaryRes = closeRes.copy(resistanceDistanceAtr = 0.25)
+        assertEquals(
+            SignalDirection.WAIT,
+            SignalRuleGate.evaluate(
+                visibleClosedCandles = 35,
+                isChartClear = true,
+                nearResistance = true,
+                nearSupport = false,
+                checks = sampleUpChecks(),
+                proposedDirection = SignalDirection.CALL,
+                proposedConfidence = 80,
+                pythonUpScore = 3,
+                pythonDownScore = 0,
+                adxState = strongAdx,
+                srDistanceInfo = exactBoundaryRes,
+                rsi14 = 58.0,
+            ).direction,
+        )
+
+        val safeRes = closeRes.copy(resistanceDistanceAtr = 0.26)
+        assertEquals(
+            SignalDirection.CALL,
+            SignalRuleGate.evaluate(
+                visibleClosedCandles = 35,
+                isChartClear = true,
+                nearResistance = false,
+                nearSupport = false,
+                checks = sampleUpChecks(),
+                proposedDirection = SignalDirection.CALL,
+                proposedConfidence = 80,
+                pythonUpScore = 3,
+                pythonDownScore = 0,
+                adxState = strongAdx,
+                srDistanceInfo = safeRes,
+                rsi14 = 58.0,
+            ).direction,
+        )
 
         val closeSup = SrDistanceInfo(
             atr14 = 4.0,
@@ -361,7 +518,7 @@ class TrendAndSrMetricsTest {
             resistanceDistanceAtr = 4.80,
             supportDistanceAtr = 0.20,
         )
-        val down = SignalRuleGate.evaluate(
+        val downBlocked = SignalRuleGate.evaluate(
             visibleClosedCandles = 35,
             isChartClear = true,
             nearResistance = false,
@@ -373,11 +530,51 @@ class TrendAndSrMetricsTest {
             pythonDownScore = 3,
             adxState = strongAdx,
             srDistanceInfo = closeSup,
+            rsi14 = 41.0,
         )
-        assertEquals(SignalDirection.PUT, down.direction)
-        assertEquals(76, down.confidencePercent)
-        assertTrue(down.proximityWarningBn?.contains("শক্তিশালী pullback সতর্কতা") == true)
-        assertTrue(down.proximityWarningBn?.contains("0.20 ATR") == true)
+        assertEquals(SignalDirection.WAIT, downBlocked.direction)
+        assertEquals(0, downBlocked.confidencePercent)
+        assertTrue(downBlocked.blockedReasonBn?.contains("support খুব কাছে (0.20 ATR ≤ 0.25 ATR)") == true)
+        assertTrue(downBlocked.summaryBn.contains("WAIT (support 0.20 ATR)"))
+
+        val safeSup = closeSup.copy(supportDistanceAtr = 0.26)
+        assertEquals(
+            SignalDirection.PUT,
+            SignalRuleGate.evaluate(
+                visibleClosedCandles = 35,
+                isChartClear = true,
+                nearResistance = false,
+                nearSupport = false,
+                checks = sampleDownChecks(),
+                proposedDirection = SignalDirection.PUT,
+                proposedConfidence = 80,
+                pythonUpScore = 0,
+                pythonDownScore = 3,
+                adxState = strongAdx,
+                srDistanceInfo = safeSup,
+                rsi14 = 41.0,
+            ).direction,
+        )
+
+        // Missing ATR/level does NOT block score 3
+        val missingSr = SrDistanceInfo(null, 100.0, null, null, null, null)
+        assertEquals(
+            SignalDirection.CALL,
+            SignalRuleGate.evaluate(
+                visibleClosedCandles = 35,
+                isChartClear = true,
+                nearResistance = false,
+                nearSupport = false,
+                checks = sampleUpChecks(),
+                proposedDirection = SignalDirection.CALL,
+                proposedConfidence = 80,
+                pythonUpScore = 3,
+                pythonDownScore = 0,
+                adxState = strongAdx,
+                srDistanceInfo = missingSr,
+                rsi14 = 58.0,
+            ).direction,
+        )
     }
 
     // --- 4. End-to-end ScreenChartAnalyzer integration ---

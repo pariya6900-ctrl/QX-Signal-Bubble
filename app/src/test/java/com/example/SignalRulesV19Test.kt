@@ -141,9 +141,10 @@ class SignalRulesV19Test {
         val outcome = ScreenChartAnalyzer.analyzeCroppedPixels(pixels, w, h, "EUR/USD (OTC)")
         assertTrue(outcome is ScreenChartOutcome.Success)
         val signal = (outcome as ScreenChartOutcome.Success).signal
-        // Early red anchor drop + 31 rising candles places local RSI14 in 50..70 -> Python score UP 3/3 -> CALL
-        assertEquals(SignalDirection.CALL, signal.direction)
-        assertTrue(signal.confidencePercent in 50..85)
+        // Under v1.15, local EMA9>EMA21 + RSI14 58.0 (52–68) + body>60% give Python score UP 3/3,
+        // and the early red anchor keeps ADX(14) at 23.5 (<25), which strictly forces WAIT.
+        assertEquals(SignalDirection.WAIT, signal.direction)
+        assertEquals(0, signal.confidencePercent)
         assertTrue((signal.visibleClosedCandleCount ?: 0) >= 20)
         assertEquals(4, signal.checkReasonsBn.size)
         assertTrue(signal.checkReasonsBn[0].startsWith("১)"))
@@ -153,10 +154,12 @@ class SignalRulesV19Test {
         assertTrue(signal.checkReasonsBn[3].contains("EMA9"))
         assertTrue(signal.checkReasonsBn[3].contains("RSI14"))
         assertTrue(signal.checkReasonsBn[3].contains("স্থানীয় হিসাব"))
+        assertTrue(signal.checkReasonsBn[3].contains("ADX(14) 23.5 (<25)"))
         assertTrue(
-            "Expected UP 3/3 in '${signal.gateSummaryBn}' (ind='${signal.checkReasonsBn[3]}')",
-            signal.gateSummaryBn?.contains("Python স্কোর: UP 3/3") == true,
+            "Expected WAIT (ADX(14) 23.5 <25) in '${signal.gateSummaryBn}'",
+            signal.gateSummaryBn?.contains("Python স্কোর: UP 3/3 → WAIT (ADX(14) 23.5 <25)") == true,
         )
+        assertTrue(signal.failedReasons.any { it.contains("ADX(14) 23.5 (<25)") })
         assertTrue(signal.gateSummaryBn?.contains("4টি উপলব্ধ") == true)
     }
 

@@ -652,7 +652,7 @@ object ScreenChartAnalyzer {
         val srDistReasonBn = srDistanceInfo.reasonBnForSetup(srTarget)
         val srStrongWarnBn = srDistanceInfo.warningBnForSetup(srTarget)
 
-        // Check (b): Support / Resistance (distance in ATR units + warning only — never blocks Python score 3)
+        // Check (b): Support / Resistance (distance in ATR units; <=0.25 ATR forces WAIT at score 3 via SignalRuleGate)
         val baseSrCheck = when {
             nearResistance -> {
                 val upperRejected = lastClosed.upperWick >= (lastClosed.bodyHeight * 0.7).toInt() ||
@@ -731,7 +731,7 @@ object ScreenChartAnalyzer {
 
         val orderedChecks = listOf(trendCheck, srCheck, patternCheck, indicatorCheck)
 
-        // Decisive Python 3-factor score (subject ONLY to ADX < 20 gate inside SignalRuleGate)
+        // Decisive Python 3-factor score (subject to RSI >68/<32, ADX <25, and S/R <=0.25 ATR WAIT gates inside SignalRuleGate)
         val proposedDirection = confluence.direction
 
         val callVotes = orderedChecks.count { it.vote == CheckVote.CALL }
@@ -770,6 +770,7 @@ object ScreenChartAnalyzer {
             pythonDownScore = confluence.downScore,
             adxState = adxState,
             srDistanceInfo = srDistanceInfo,
+            rsi14 = indicatorSnapshot?.rsi14,
         )
 
         val reasons = if (gate.direction != SignalDirection.WAIT) {
@@ -790,11 +791,15 @@ object ScreenChartAnalyzer {
 
         val failedReasons = if (gate.direction == SignalDirection.WAIT) {
             buildList {
-                add(gate.blockedReasonBn ?: SignalRuleGate.MSG_SCORE_BELOW_3_BN)
-                if (proposedDirection == SignalDirection.WAIT) {
+                val blocked = gate.blockedReasonBn ?: SignalRuleGate.MSG_SCORE_BELOW_3_BN
+                add(blocked)
+                if (adxState.reasonBn.isNotBlank() && none { it.contains("ADX(14)") || it.contains(adxState.reasonBn) }) {
                     add(adxState.reasonBn)
                 }
-                if (srDistReasonBn.isNotBlank() && none { it.contains(srDistReasonBn) }) {
+                val srAlreadyMentioned = (srDistReasonBn.isNotBlank() && any { it.contains(srDistReasonBn) }) ||
+                    (srDistanceInfo.isResistanceVeryClose && proposedDirection == SignalDirection.CALL && blocked.contains("resistance খুব কাছে")) ||
+                    (srDistanceInfo.isSupportVeryClose && proposedDirection == SignalDirection.PUT && blocked.contains("support খুব কাছে"))
+                if (srDistReasonBn.isNotBlank() && !srAlreadyMentioned) {
                     add(srDistReasonBn)
                 }
             }

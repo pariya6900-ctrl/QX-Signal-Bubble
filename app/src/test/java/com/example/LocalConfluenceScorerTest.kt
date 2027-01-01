@@ -50,21 +50,38 @@ class LocalConfluenceScorerTest {
     // --- 2. RSI 14 bands ---
 
     @Test
-    fun rsiCheck_respectsStrict50to70UpAnd30to50DownBands() {
-        assertEquals(ConfluenceVote.UP, LocalConfluenceScorer.evaluateRsi14(50.1).vote)
+    fun rsiCheck_respectsV115BandsNeutralAndExtremeWaitZones() {
+        // 52 < RSI <= 68 -> UP
+        assertEquals(ConfluenceVote.UP, LocalConfluenceScorer.evaluateRsi14(52.1).vote)
         assertEquals(ConfluenceVote.UP, LocalConfluenceScorer.evaluateRsi14(62.4).vote)
-        assertEquals(ConfluenceVote.UP, LocalConfluenceScorer.evaluateRsi14(69.9).vote)
+        assertEquals(ConfluenceVote.UP, LocalConfluenceScorer.evaluateRsi14(68.0).vote)
+        assertTrue(LocalConfluenceScorer.evaluateRsi14(62.4).reasonBn.contains("52–68"))
 
-        assertEquals(ConfluenceVote.DOWN, LocalConfluenceScorer.evaluateRsi14(30.1).vote)
+        // 32 <= RSI < 48 -> DOWN
+        assertEquals(ConfluenceVote.DOWN, LocalConfluenceScorer.evaluateRsi14(32.0).vote)
         assertEquals(ConfluenceVote.DOWN, LocalConfluenceScorer.evaluateRsi14(41.5).vote)
-        assertEquals(ConfluenceVote.DOWN, LocalConfluenceScorer.evaluateRsi14(49.9).vote)
+        assertEquals(ConfluenceVote.DOWN, LocalConfluenceScorer.evaluateRsi14(47.9).vote)
+        assertTrue(LocalConfluenceScorer.evaluateRsi14(41.5).reasonBn.contains("32–48"))
 
-        // Exact boundaries & outside zones give NO score
-        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(30.0).vote)
-        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(20.0).vote)
+        // 48 <= RSI <= 52 -> neutral, NO score
+        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(48.0).vote)
         assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(50.0).vote)
-        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(70.0).vote)
+        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(52.0).vote)
+        assertTrue(LocalConfluenceScorer.evaluateRsi14(50.0).reasonBn.contains("48–52 নিরপেক্ষ"))
+
+        // > 68 overbought -> WAIT, NO score
+        val overboughtBoundary = LocalConfluenceScorer.evaluateRsi14(68.1)
+        assertEquals(ConfluenceVote.NONE, overboughtBoundary.vote)
+        assertTrue(overboughtBoundary.reasonBn.contains("68.1"))
+        assertTrue(overboughtBoundary.reasonBn.contains(">68 overbought, WAIT"))
         assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(82.0).vote)
+
+        // < 32 oversold -> WAIT, NO score
+        val oversoldBoundary = LocalConfluenceScorer.evaluateRsi14(31.9)
+        assertEquals(ConfluenceVote.NONE, oversoldBoundary.vote)
+        assertTrue(oversoldBoundary.reasonBn.contains("31.9"))
+        assertTrue(oversoldBoundary.reasonBn.contains("<32 oversold, WAIT"))
+        assertEquals(ConfluenceVote.NONE, LocalConfluenceScorer.evaluateRsi14(20.0).vote)
 
         // Unavailable marked honest Bengali
         val missing = LocalConfluenceScorer.evaluateRsi14(null)
@@ -154,7 +171,7 @@ class LocalConfluenceScorerTest {
         assertEquals(CheckVote.PUT, put3.indicatorCheck.vote)
         assertTrue(put3.indicatorCheck.strongDisagree)
 
-        // 2/3 (RSI overbought >=70 -> no score) -> WAIT
+        // 2/3 (RSI overbought >68 -> no score) -> WAIT
         val twoOfThree = LocalConfluenceScorer.evaluate(
             ema9 = 1.09,
             ema21 = 1.08,
@@ -538,6 +555,10 @@ class LocalConfluenceScorerTest {
         assertTrue(signal.gateSummaryBn?.contains("Python স্কোর: UP 3/3") == true)
         assertTrue(signal.gateSummaryBn?.contains("resistance সতর্কতা") == true)
         assertTrue(signal.gateSummaryBn?.contains("4টি উপলব্ধ") == true)
+        assertEquals(
+            com.example.domain.TrendAndSrMetrics.MSG_NO_RESISTANCE_LEVEL_BN,
+            signal.srDistanceReasonBn,
+        )
     }
 
     private data class ChartPixels(val pixels: IntArray, val w: Int, val h: Int)
